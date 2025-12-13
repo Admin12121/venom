@@ -1,0 +1,17 @@
+[package]
+name = "venom"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+serenity = { version = "0.12", default-features = false, features = ["client", "gateway", "http", "rustls_backend", "model"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+whoami = "1"
+windows-sys = { version = "0.52", features = ["Win32_Networking_WinHttp"] }
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
