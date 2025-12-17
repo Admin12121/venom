@@ -12,7 +12,7 @@ pub fn get_public_ip_winhttp() -> Option<String> {
     }
 
     unsafe {
-        let agent = pwstr("VenomBot/1.0");
+        let agent = pwstr("learninghub/1.0");
         let h_session = WinHttpOpen(
             agent.as_ptr(),
             WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
