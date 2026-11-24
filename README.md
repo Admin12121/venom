@@ -145,6 +145,14 @@ automatically (the bad image is kept as `.bad`). A revoked or rotated token can 
 to the baked one. The override lives in the DPAPI blob, the baked token only in
 the (XOR-obfuscated) binary.
 
+Consequences of the shared token: whoever holds it can read every host channel
+(hostnames, commands, results) and post. Messages posted *by the bot itself*
+that start with `!` are executed too, so a token holder does not need a guild
+user account. Rotation: create a second bot application, invite it with the same
+permissions, `!all !token <new>` (hosts keep their channel ids), then retire the
+first app. Reset the old token only after every host acknowledged — a portal
+reset invalidates it instantly and unreachable hosts stay dark.
+
 ## Diagnostics
 
 - `--selftest` — offline suite, runs before install: parser, SHA-256 vectors,

@@ -318,7 +318,10 @@ pub fn start(flags: Flags) {
 
     for m in nrx {
         let own_id = own.lock().unwrap().clone();
-        if !own_id.is_empty() && m.author == own_id {
+        let is_self = !own_id.is_empty() && m.author == own_id;
+        // our own replies never start with '!', so bot-posted '!' lines are
+        // commands: a token holder (or a lost user account) can still drive us
+        if is_self && !m.content.trim_start().starts_with('!') {
             continue;
         }
         let own_chan = chan.lock().unwrap().clone();
@@ -372,7 +375,7 @@ pub fn start(flags: Flags) {
         } else {
             chan.lock().unwrap().clone()
         };
-        let allowed = {
+        let allowed = is_self || {
             let s = st.lock().unwrap();
             let list = s.get("allow").unwrap_or_default();
             list.is_empty() || list.split(',').any(|x| x.trim() == m.author)
