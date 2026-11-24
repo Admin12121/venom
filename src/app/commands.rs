@@ -60,11 +60,20 @@ pub fn handle(ctx: &Ctx, cmd: &str, files: &[String], msg_id: &str) -> cmd::Out 
             if s.get("token_err").is_some() {
                 rows.push(("TOKEN".into(), "placeholder".into()));
             }
-            out.text = rows
-                .iter()
-                .map(|(k, v)| format!("{k:<10}{v}"))
-                .collect::<Vec<_>>()
-                .join("\n");
+            // two pairs per row; a long value takes the row alone
+            let pair = |a: &(String, String), b: Option<&(String, String)>| match b {
+                Some(b) if a.1.len() <= 14 && b.1.len() <= 14 => {
+                    format!("{:<10}{:<14}| {:<10}{}", a.0, a.1, b.0, b.1)
+                }
+                _ => format!("{:<10}{}", a.0, a.1),
+            };
+            let mut lines = Vec::new();
+            let mut it = rows.iter();
+            while let Some(a) = it.next() {
+                let b = it.next();
+                lines.push(pair(a, b));
+            }
+            out.text = lines.join("\n");
             out.code = true;
             out.level = if s.get("token_err").is_some() || s.get("guild_err").is_some() {
                 cmd::Level::Error
@@ -95,11 +104,10 @@ pub fn handle(ctx: &Ctx, cmd: &str, files: &[String], msg_id: &str) -> cmd::Out 
                     },
                 ),
             ];
-            out.text = rows
-                .iter()
-                .map(|(k, v)| format!("{k:<6}{v}"))
-                .collect::<Vec<_>>()
-                .join("\n");
+            out.text = format!(
+                "{:<6}{} | {:<6}{} | {:<6}{}",
+                rows[0].0, rows[0].1, rows[1].0, rows[1].1, rows[2].0, rows[2].1
+            );
             out.code = true;
         }
         "help" => {
