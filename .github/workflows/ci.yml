@@ -9,12 +9,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: toolchain
         run: |
-          rustup toolchain install stable --component clippy,rustfmt --target x86_64-pc-windows-gnu
-          rustup default stable
+          rustup toolchain install 1.97.1 --component clippy,rustfmt --target x86_64-pc-windows-gnu
+          rustup default 1.97.1
 
       - name: mingw + wine
         run: |

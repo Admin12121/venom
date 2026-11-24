@@ -132,7 +132,7 @@ pub fn capture_screen_png() -> Option<Vec<u8>> {
         if blit == 0 {
             return None;
         }
-        for p in px.chunks_exact_mut(4) {
+        for p in px.as_chunks_mut::<4>().0 {
             p.swap(0, 2);
             p[3] = 255;
         }
