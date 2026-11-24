@@ -34,6 +34,19 @@ Guild permissions: View Channel, Send Messages, Read Message History, Attach
 Files, Manage Channels (channel creation). `MESSAGE_CONTENT` must be enabled in
 the developer portal — the gateway delivers empty content without it.
 
+## Verify a build before deploying
+
+`learninghub.exe --check` validates token, guild, channel, reports whether the
+DLL sits beside the exe (rundll32 host) or not (exe host), the sandbox score and
+a reminder about the intent. It installs nothing, prints, and writes the same
+report to `check.txt` in the state directory. Exit code 1 on any failure.
+
+Deploy **both** `learninghub.exe` and `NovaSync.dll` if you want the signed
+`rundll32` host; with the exe alone the agent runs as `learninghub.exe`.
+
+`--debug` appends to `debug.log` in the state directory (a GUI build has no
+console).
+
 ## First run
 
 Hosted mode is the default: the DLL is copied as `NovaSync.dll` and the Run

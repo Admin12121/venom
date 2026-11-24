@@ -14,8 +14,18 @@ use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_
 pub static DEBUG: AtomicBool = AtomicBool::new(false);
 
 pub fn dbg(msg: &str) {
-    if DEBUG.load(Ordering::Relaxed) {
-        eprintln!("[{msg}]");
+    if !DEBUG.load(Ordering::Relaxed) {
+        return;
+    }
+    eprintln!("[{msg}]");
+    use std::io::Write;
+    let _ = std::fs::create_dir_all(crate::os::state::state_dir());
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(crate::os::state::state_dir().join("debug.log"))
+    {
+        let _ = writeln!(f, "{msg}");
     }
 }
 

@@ -1,4 +1,5 @@
 //! Application layer: CLI, run loop, command table, selftest.
+pub mod check;
 pub mod cli;
 pub mod commands;
 pub mod run;

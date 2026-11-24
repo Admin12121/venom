@@ -7,6 +7,7 @@ use crate::json;
 use crate::net;
 use crate::os;
 
+use super::check;
 use super::util::{pid_of_name, DEBUG};
 use super::{selftest, Flags};
 
@@ -34,6 +35,9 @@ pub fn cli_args(args: Vec<String>) {
             let _ = std::fs::write(out, &line);
         }
         std::process::exit(0);
+    }
+    if has("--check") {
+        std::process::exit(check::run());
     }
     if has("--sctest") {
         println!("resolved={}", os::syscalls::direct());
