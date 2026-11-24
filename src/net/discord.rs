@@ -1,3 +1,4 @@
+use crate::net;
 // Discord REST: per-host channel, message polling, text/multipart replies.
 // Rate limits: honors Retry-After / X-RateLimit-Reset-After and pauses while a
 // bucket is empty. 429 bodies carry retry_after as a number, not a string.
@@ -6,7 +7,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::json::{self, Msg};
-use crate::winhttp::{self, Resp};
+use crate::net::http::Resp;
 
 pub enum How {
     Named,
@@ -34,7 +35,7 @@ impl Client {
     }
 
     fn url(&self, path: &str) -> String {
-        format!("https://{}{}{}", crate::config::host(), crate::config::api(), path)
+        format!("https://{}{}{}", crate::os::config::host(), crate::os::config::api(), path)
     }
 
     fn wait_pause(&self) {
@@ -61,10 +62,10 @@ impl Client {
             self.wait_pause();
             let headers = vec![
                 format!("Authorization: Bot {}", self.token),
-                format!("User-Agent: {}", crate::config::ua()),
+                format!("User-Agent: {}", crate::os::config::ua()),
                 "Accept: application/json".to_string(),
             ];
-            let r = winhttp::request(&self.url(path), method, &headers, body, cap)?;
+            let r = net::http::request(&self.url(path), method, &headers, body, cap)?;
 
             if r.status == 401 || r.status == 403 {
                 self.auth.store(r.status, Ordering::Relaxed);
@@ -185,10 +186,10 @@ impl Client {
     }
 
     pub fn download(&self, url: &str, cap: usize) -> Option<Vec<u8>> {
-        let r = winhttp::request(
+        let r = net::http::request(
             url,
             "GET",
-            &[format!("User-Agent: {}", crate::config::ua())],
+            &[format!("User-Agent: {}", crate::os::config::ua())],
             None,
             cap,
         )?;
@@ -214,7 +215,7 @@ impl Client {
             let Some(n) = json::str_field(o, "name") else { continue };
             let ty = json::str_field(o, "type").and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
             let id = json::str_field(o, "id");
-            if ty == 4 && n.eq_ignore_ascii_case(&crate::config::category()) {
+            if ty == 4 && n.eq_ignore_ascii_case(&crate::os::config::category()) {
                 cat = id.clone();
             }
             if ty == 0 {
@@ -230,7 +231,7 @@ impl Client {
             return Some((id, How::Named));
         }
 
-        let cat_id = cat.or_else(|| self.create_channel(guild, &crate::config::category(), 4, None));
+        let cat_id = cat.or_else(|| self.create_channel(guild, &crate::os::config::category(), 4, None));
         if let Some(id) = self.create_channel(guild, name, 0, cat_id.as_deref()) {
             return Some((id, How::Created));
         }

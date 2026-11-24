@@ -1,3 +1,4 @@
+
 // Minimal WinHTTP client: one connection per request, short timeouts, capped reads.
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
@@ -213,7 +214,7 @@ pub fn request(
 }
 
 pub fn get_public_ip() -> Option<String> {
-    let url = format!("https://{}/", crate::config::ip_host());
+    let url = format!("https://{}/", crate::os::config::ip_host());
     let r = request(&url, "GET", &[], None, 4096)?;
     if r.status != 200 {
         return None;

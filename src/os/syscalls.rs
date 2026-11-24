@@ -1,3 +1,4 @@
+
 // Direct syscalls: SSNs are parsed from the on-disk ntdll image (not the
 // hooked in-memory copy) and issued with a raw `syscall` instruction.
 // Scope: virtual-memory protection/alloc, enough for patching and injection.

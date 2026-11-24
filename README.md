@@ -128,20 +128,33 @@ DLL). `!rollback` restores `.old`. A revoked or rotated token can be replaced wi
 
 ## Layout
 
+Four groups, one direction of dependency (`app → cmd/net/os → json`):
+
 ```
-src/main.rs      dispatcher, command handling, update/rollback, selftest
-src/gateway.rs   WinHTTP WebSocket gateway client (identify, heartbeat, resume)
-src/discord.rs   REST client, channel resolution, rate limiting, multipart
-src/exec.rs      builtins, job-object executor, DIB screenshot, SHA-256/HMAC
-src/persist.rs   resident copy, mutex, Run key, legacy cleanup
-src/state.rs     DPAPI state blob
-src/json.rs      depth-aware Discord JSON scan
-src/winhttp.rs   WinHTTP client (timeouts, rate-limit headers)
-src/config.rs    per-build obfuscated constants
-src/evasion.rs   ETW/AMSI patches
-src/syscalls.rs  SSN parsing + direct syscalls
-src/dll.rs       rundll32 export
-res/app.rc       version info + icon
+src/main.rs        exe entry (calls app::cli)
+src/dll.rs         rundll32 export
+src/lib.rs         wiring only
+
+src/app.rs         VERSION, Flags
+src/app/cli.rs     argument parsing, offline modes (selftest, hmac, ppid, sctest, gwtest)
+src/app/run.rs     install, mutex, transport loop, worker, restart
+src/app/commands.rs  the !command table, update, rollback
+src/app/selftest.rs  36 offline assertions
+src/app/util.rs    clock, jitter, names, host facts, PE checks, sandbox score
+
+src/cmd.rs         run() dispatch + Out
+src/cmd/process.rs spawn (spoofed parent), job object, capped pipes, kill
+src/cmd/shell.rs   own shell: pipes, redirection, sequencing, %VAR%, aliases
+src/cmd/builtin.rs in-process builtins
+src/cmd/png.rs     DIB screenshot + PNG encoder
+src/cmd/crypto.rs  SHA-256 / HMAC
+
+src/net.rs         net::discord (REST), net::gateway (WSS), net::http (WinHTTP)
+src/os.rs          os::persist, os::module, os::state, os::config,
+                   os::evasion, os::syscalls
+src/json.rs        depth-aware Discord JSON scan
+res/app.rc         version info + icon
+upload: exe + NovaSync.dll side by side; the exe installs the DLL
 ```
 
 Known gaps: persistence is user-scoped (no service, second logged-in user gets

@@ -1,3 +1,4 @@
+use crate::os;
 // Discord gateway client over WinHTTP WebSocket (no extra crates, native TLS).
 // Event-driven: one WSS session, server-dictated heartbeats, RESUME on drops.
 use std::ffi::OsStr;
@@ -8,7 +9,6 @@ use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Networking::WinHttp::*;
 
-use crate::config;
 use crate::json::{self, Msg};
 
 pub const CLOSE_NORMAL: u16 = 1000;
@@ -45,7 +45,7 @@ impl Ws {
             // connect / send / receive
             WinHttpSetTimeouts(sess, 8000, 8000, 10000, 120_000);
 
-            let host = wide(&config::gateway());
+            let host = wide(&os::config::gateway());
             let conn = WinHttpConnect(sess, host.as_ptr(), 443, 0);
             if conn.is_null() {
                 WinHttpCloseHandle(sess);

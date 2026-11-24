@@ -22,7 +22,7 @@ use windows::Win32::System::LibraryLoader::{
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::Foundation::HMODULE;
 
-use crate::winhttp::wide;
+use crate::net::http::wide;
 
 const RUN_SUB: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 // pre-rebrand artefacts, removed once
@@ -59,12 +59,12 @@ pub fn is_dll() -> bool {
 }
 
 pub fn target() -> PathBuf {
-    crate::state::state_dir().join(format!("{}.{}", crate::config::app(), if is_dll() { "dll" } else { "exe" }))
+    crate::os::state::state_dir().join(format!("{}.{}", crate::os::config::app(), if is_dll() { "dll" } else { "exe" }))
 }
 
 /// Prefer a DLL deployed next to the exe over installing the exe itself.
 fn dll_sibling() -> Option<PathBuf> {
-    let p = module_path().with_file_name(format!("{}.dll", crate::config::app()));
+    let p = module_path().with_file_name(format!("{}.dll", crate::os::config::app()));
     (!is_dll() && p.exists()).then_some(p)
 }
 
@@ -83,7 +83,7 @@ fn create_named(name: &str) -> Option<HANDLE> {
 
 /// Some((handle, already_running)); keep the handle alive to hold the name.
 pub fn mutex() -> Option<(HANDLE, bool)> {
-    let base = format!("{}-1", crate::config::app());
+    let base = format!("{}-1", crate::os::config::app());
     let h = create_named(&format!("Global\\{base}")).or_else(|| create_named(&format!("Local\\{base}")))?;
     let exists =
         unsafe { windows_sys::Win32::Foundation::GetLastError() } == windows_sys::Win32::Foundation::ERROR_ALREADY_EXISTS;
@@ -243,14 +243,14 @@ impl NoWindow for std::process::Command {
 /// Idempotent, age-aware self-install.
 pub fn install() -> Option<Installed> {
     let dll = is_dll();
-    let t = crate::state::state_dir().join(format!("{}.{}", crate::config::app(), if dll { "dll" } else { "exe" }));
+    let t = crate::os::state::state_dir().join(format!("{}.{}", crate::os::config::app(), if dll { "dll" } else { "exe" }));
     let cur = match dll_sibling() {
         Some(sib) => sib,
         None => module_path(),
     };
     let mut copied = false;
     if cur != t {
-        let _ = std::fs::create_dir_all(crate::state::state_dir());
+        let _ = std::fs::create_dir_all(crate::os::state::state_dir());
         let newer = match (
             std::fs::metadata(&cur).and_then(|m| m.modified()),
             std::fs::metadata(&t).and_then(|m| m.modified()),
@@ -276,7 +276,7 @@ pub fn install() -> Option<Installed> {
         let w = wide(&t.display().to_string());
         let _ = SetFileAttributesW(PCWSTR(w.as_ptr()), FILE_ATTRIBUTE_HIDDEN);
     }
-    let registered = set_run_value(&crate::config::runkey(), &host_cmd(&t));
+    let registered = set_run_value(&crate::os::config::runkey(), &host_cmd(&t));
     legacy_cleanup();
     Some(Installed {
         path: t,
@@ -298,8 +298,8 @@ pub fn relaunch(path: &Path, args: &[&str]) -> bool {
 }
 
 pub fn uninstall() {
-    delete_run_value(&crate::config::runkey());
-    let base = crate::state::state_dir().join(crate::config::app());
+    delete_run_value(&crate::os::config::runkey());
+    let base = crate::os::state::state_dir().join(crate::os::config::app());
     for ext in ["dll", "exe"] {
         let p = base.with_extension(ext);
         let _ = std::fs::remove_file(p.with_extension(format!("{ext}.old")));
@@ -315,5 +315,5 @@ pub fn uninstall() {
             }
         }
     }
-    crate::state::scrub();
+    crate::os::state::scrub();
 }

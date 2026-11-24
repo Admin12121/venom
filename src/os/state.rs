@@ -1,3 +1,4 @@
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -12,8 +13,8 @@ const UI_FORBIDDEN: u32 = 0x1;
 fn dir() -> PathBuf {
     let base = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".into());
     PathBuf::from(base)
-        .join(crate::config::vendor())
-        .join(crate::config::app())
+        .join(crate::os::config::vendor())
+        .join(crate::os::config::app())
 }
 
 fn blob_file() -> PathBuf {

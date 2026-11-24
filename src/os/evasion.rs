@@ -1,3 +1,4 @@
+
 // In-process defense evasion: ETW provider stub and AMSI scan stub.
 // Both are 5-byte patches in our own address space; nothing global changes.
 use windows::core::{PCSTR, PCWSTR};
