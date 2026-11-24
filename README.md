@@ -3,6 +3,7 @@
 Small Windows agent that takes commands over a private Discord channel.
 One channel per host, Discord **gateway** websocket over WinHTTP (heartbeats only
 when idle), slow REST poll only as a fallback, no async runtime, no extra crates.
+Screenshot only — no camera, no Media Foundation.
 
 ## Build
 
@@ -15,7 +16,7 @@ pub static GUILD: &[u8] = &dec(*b"--guild_id--");
 
 ```powershell
 ./scripts/build.ps1                 # MSVC, static CRT, remapped paths
-cargo build --release --features cam   # + camera support (Media Foundation)
+cargo build --release
 ```
 
 The XOR key and the update HMAC key are generated per build; pin them with
@@ -31,10 +32,17 @@ the developer portal — the gateway delivers empty content without it.
 
 ## First run
 
-`install()` puts a hidden copy at `%LOCALAPPDATA%\NovaSync Labs\NovaSync\NovaSync.exe`
-and sets exactly one autostart: the `HKCU\...\Run` value `NovaSync`. Startup
-shortcuts and a scheduled-task watchdog are deliberately absent. Older
-Microsoft\DeviceSync artefacts are removed automatically.
+`install()` puts a hidden copy at `%LOCALAPPDATA%\NovaSync Labs\NovaSync\NovaSync.exe`,
+gives it the timestamps of a signed system image (T1070.006), and sets exactly
+one autostart: the `HKCU\...\Run` value `NovaSync`. Startup shortcuts and a
+scheduled-task watchdog are deliberately absent. Older Microsoft\DeviceSync
+artefacts are removed automatically.
+
+The first start is delayed 30–60 s normally and 3–5 min when the host looks like
+an analysis box (fresh boot, one CPU, <3 GB RAM, tiny/headless desktop,
+sandbox-ish user). Spawned children get `explorer.exe` as their parent
+(T1134.004) on real Windows; Wine loses inherited pipes with a spoofed parent,
+so the feature self-disables there.
 
 State lives next to the exe in `state.bin`, DPAPI-protected (plaintext
 `state.ini` fallback). A `Global\` mutex prevents double instances.
@@ -54,8 +62,8 @@ Strict grammar: only `!` messages are commands; plain chat does nothing.
 ```
 !status  !id  !help  !ip
 !shell <cmdline>   !exec <program> [args]   !psh <cmdline>
-!screenshot   !cam
-!sleep <seconds>   !kill
+!screenshot   !sleep <seconds>   !kill
+!defender [status|list|exclude|remove]
 !token <token>   !guild <id>   !chan <id>
 !allow <user id> [...]   !deny <user id>   !allow clear
 !update <https url|attachment> <hmac>   !rollback
@@ -67,7 +75,9 @@ Builtins run in-process (no child process, no command-line telemetry):
 `!shell` uses cmd.exe inside a kill-on-close job object (180 s timeout, 256 KiB
 cap); `!exec` starts a program directly. `!kill` terminates the running tree.
 
-`!ip` is on demand only; nothing is looked up on a timer.
+`!ip` is on demand only; nothing is looked up on a timer. `!status` reports
+elevation and the sandbox score. `!defender exclude` adds the install folder to
+Defender exclusions (admin required) — the cheapest real foothold after signing.
 
 ## Updates
 
@@ -109,11 +119,11 @@ src/state.rs     DPAPI state blob
 src/json.rs      depth-aware Discord JSON scan
 src/winhttp.rs   WinHTTP client (timeouts, rate-limit headers)
 src/config.rs    per-build obfuscated constants
-src/cam.rs       Media Foundation NV12/YUY2 capture (feature `cam`)
 res/app.rc       version info + icon
 ```
 
-Known gaps: camera is off by default and handles only NV12/YUY2; persistence is
-user-scoped (no service, second logged-in user gets nothing); screen capture
-needs an unlocked interactive session; the update HMAC is a shared build secret,
-not a publisher signature; `state.bin` still contains the bot token (DPAPI-wrapped).
+Known gaps: persistence is user-scoped (no service, second logged-in user gets
+nothing); screen capture needs an unlocked interactive session; the update HMAC
+is a shared build secret, not a publisher signature; `state.bin` still contains
+the bot token (DPAPI-wrapped); parent spoofing is untested on real Windows and
+self-disables under Wine.

