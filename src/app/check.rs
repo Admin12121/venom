@@ -77,9 +77,9 @@ pub fn run() -> i32 {
         if os::persist::is_dll() {
             "running as DLL (rundll32 host)"
         } else if dll.exists() {
-            "NovaSync.dll beside the exe: the DLL will be installed"
+            "NovaSync.dll beside the exe: it will be installed as a DLL and run via rundll32"
         } else {
-            "no NovaSync.dll beside the exe: the exe will be installed"
+            "no NovaSync.dll beside the exe: the exe itself will be installed"
         },
     );
     let score = crate::app::util::sandbox_score();

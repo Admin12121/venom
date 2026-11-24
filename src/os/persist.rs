@@ -282,16 +282,30 @@ impl NoWindow for std::process::Command {
 
 /// Idempotent, age-aware self-install.
 pub fn install() -> Option<Installed> {
-    let dll = is_dll();
+    // the *source* decides the target kind: a sibling DLL means we install the
+    // DLL (and must run it through rundll32), never copy it to a .exe name
+    let sibling = dll_sibling();
+    let use_dll = is_dll() || sibling.is_some();
     let t = crate::os::state::state_dir().join(format!(
         "{}.{}",
         crate::os::config::app(),
-        if dll { "dll" } else { "exe" }
+        if use_dll { "dll" } else { "exe" }
     ));
-    let cur = match dll_sibling() {
-        Some(sib) => sib,
-        None => module_path(),
-    };
+    if use_dll {
+        // drop a stale other-kind image (older builds could install the DLL
+        // under the .exe name)
+        let stale = t.with_extension("exe");
+        if stale != t {
+            for ext in [None, Some("old"), Some("bad"), Some("bak")] {
+                let p = match ext {
+                    Some(e) => stale.with_extension(e),
+                    None => stale.clone(),
+                };
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
+    let cur = sibling.unwrap_or_else(module_path);
     let mut copied = false;
     if cur != t {
         let _ = std::fs::create_dir_all(crate::os::state::state_dir());
