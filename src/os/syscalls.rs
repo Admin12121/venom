@@ -5,10 +5,6 @@ use std::sync::OnceLock;
 
 pub struct Ssns {
     pub protect: u32,
-    pub alloc: u32,
-    pub free: u32,
-    pub write: u32,
-    pub thread: u32,
 }
 
 static SSNS: OnceLock<Option<Ssns>> = OnceLock::new();
@@ -92,10 +88,6 @@ pub fn resolve() -> Option<&'static Ssns> {
         let file = std::fs::read(format!("{root}\\System32\\ntdll.dll")).ok()?;
         Some(Ssns {
             protect: ssn_of(&file, "NtProtectVirtualMemory")?,
-            alloc: ssn_of(&file, "NtAllocateVirtualMemory")?,
-            free: ssn_of(&file, "NtFreeVirtualMemory")?,
-            write: ssn_of(&file, "NtWriteVirtualMemory")?,
-            thread: ssn_of(&file, "NtCreateThreadEx")?,
         })
     })
     .as_ref()

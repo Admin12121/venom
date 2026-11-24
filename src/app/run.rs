@@ -143,7 +143,18 @@ pub fn start(flags: Flags) {
     {
         let pending = st.lock().unwrap().get("pending").unwrap_or_default();
         let old = os::persist::target().with_extension("old");
-        if pending == "1" && old.exists() {
+        let tries = {
+            let mut s = st.lock().unwrap();
+            let n = s
+                .get("pending_try")
+                .and_then(|v| v.parse::<u32>().ok())
+                .unwrap_or(0)
+                + 1;
+            s.set("pending_try", &n.to_string());
+            s.flush();
+            n
+        };
+        if pending == "1" && old.exists() && tries >= 2 {
             let t = os::persist::target();
             let bad = t.with_extension("bad");
             let _ = std::fs::remove_file(&bad);
@@ -177,7 +188,20 @@ pub fn start(flags: Flags) {
         .get("guild")
         .unwrap_or_else(os::config::guild);
     let name = st.lock().unwrap().get("name").unwrap_or_else(chan_name);
-    loop {
+    let mut have = String::new();
+    let pinned = st.lock().unwrap().get("chan").unwrap_or_default();
+    if !pinned.is_empty() {
+        if let Some(r) = client.call("GET", &format!("/channels/{pinned}"), None, 65536) {
+            if r.status == 200 {
+                have = pinned;
+            }
+        }
+        if have.is_empty() {
+            st.lock().unwrap().del("chan");
+            util::dbg("pinned channel gone, resolving");
+        }
+    }
+    while have.is_empty() {
         let numeric = !guild.is_empty() && guild.chars().all(|c| c.is_ascii_digit());
         if !numeric {
             // a placeholder or stale value: ask the API for the bot's guilds
@@ -218,8 +242,7 @@ pub fn start(flags: Flags) {
                 }
                 s.flush();
                 drop(s);
-                *chan.lock().unwrap() = id;
-                break;
+                have = id;
             }
             None => {
                 let wait = if client.auth_status() != 0 {
@@ -312,7 +335,7 @@ pub fn start(flags: Flags) {
                     let v = v.trim();
                     !v.is_empty() && (v == node || v.eq_ignore_ascii_case(&host))
                 }),
-                "!host" | "!tag" => {
+                "!host" => {
                     let want = rest.split(' ').next().unwrap_or("").to_ascii_lowercase();
                     !want.is_empty() && host.contains(&want)
                 }
