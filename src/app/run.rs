@@ -135,6 +135,30 @@ pub fn start(flags: Flags) {
     let client = Arc::new(net::discord::Client::new(token));
     let chan = Arc::new(Mutex::new(String::new()));
 
+    // a pending update that never checked in: the new image is bad, go back
+    {
+        let pending = st.lock().unwrap().get("pending").unwrap_or_default();
+        let old = os::persist::target().with_extension("old");
+        if pending == "1" && old.exists() {
+            let t = os::persist::target();
+            let bad = t.with_extension("bad");
+            let _ = std::fs::remove_file(&bad);
+            let _ = std::fs::rename(&t, &bad);
+            if std::fs::rename(&old, &t).is_ok() {
+                let mut s = st.lock().unwrap();
+                s.del("pending");
+                s.flush();
+                drop(s);
+                let c = chan.lock().unwrap().clone();
+                if !c.is_empty() {
+                    let _ = client.send_text(&c, "update failed to check in, rolled back");
+                }
+                util::dbg("auto-rollback");
+                restart(&["--wait", "--now"]);
+            }
+        }
+    }
+
     let sandbox = util::sandbox_score();
     util::dbg(&format!("sandbox score {sandbox}"));
     if !flags.now {

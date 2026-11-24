@@ -116,7 +116,9 @@ The MAC key is per build, so sign the new payload with the binary that will
 verify it (or pin `BUILD_KEY` across a release line so the key stays stable).
 
 `!update` refuses a payload whose PE type differs from the running one (exe vs
-DLL). `!rollback` restores `.old`. A revoked or rotated token can be replaced with
+DLL). `!rollback` restores `.old`. If a new build starts but never reaches its
+check-in, the next start detects the pending marker and restores `.old`
+automatically (the bad image is kept as `.bad`). A revoked or rotated token can be replaced with
 `!token` (the command message is deleted afterwards).
 
 ## Diagnostics
