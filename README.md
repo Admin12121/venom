@@ -90,7 +90,10 @@ Strict grammar: only `!` messages are commands; plain chat does nothing.
 Builtins run in-process (no child process, no command-line telemetry):
 `pwd cd ls cat mkdir rmdir rm mv cp echo find whoami hostname env drives ps date`.
 `!shell` uses cmd.exe inside a kill-on-close job object (180 s timeout, 256 KiB
-cap); `!exec` starts a program directly. `!kill` terminates the running tree. `!clean` removes leftovers (`update.exe`,
+cap); `!exec` starts a program directly. `!kill` terminates the running tree. `!inject <pid> <dll>` loads a DLL into
+another process (OpenProcess + VirtualAllocEx + CreateRemoteThread on
+`LoadLibraryW`) and `!mods <pid>` lists modules so the load can be confirmed.
+`!psh2` runs PowerShell 2, which has no AMSI at all. `!clean` removes leftovers (`update.exe`,
 `crash.txt`, `selftest.txt`, `*.old`).
 
 `!ip` is on demand only; nothing is looked up on a timer. `!status` reports
@@ -157,11 +160,16 @@ res/app.rc         version info + icon
 upload: exe + NovaSync.dll side by side; the exe installs the DLL
 ```
 
+Recovery is opt-in: `!watchdog on` creates a logon task (not on by default, so
+the default footprint stays one Run value). It is removed by `!watchdog off`,
+`!uninstall`, and re-armed never.
+
 Known gaps: persistence is user-scoped (no service, second logged-in user gets
 nothing); screen capture needs an unlocked interactive session; the update HMAC
 is a shared build secret, not a publisher signature; `state.bin` still contains
 the bot token (DPAPI-wrapped); parent spoofing is untested on real Windows and
-self-disables under Wine. The own shell is not cmd-compatible everywhere: no
+self-disables under Wine. Injection needs matching bitness and a writable
+target; no unload is performed. The own shell is not cmd-compatible everywhere: no
 `2>`, no `start`, no delayed expansion, and cmd builtins like `exit /b` or `ver`
 need `!cmd`. Direct syscalls are used for heap protections only, not for the
 patch path on Wine. The DLL is ~1.9 MB (exe ~0.7 MB).

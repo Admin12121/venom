@@ -345,7 +345,46 @@ pub fn relaunch(path: &Path, args: &[&str]) -> bool {
     c.args(args).creation_flags(0x0800_0000).spawn().is_ok()
 }
 
+fn watchdog_name() -> String {
+    format!("\\Microsoft\\Windows\\{0}\\{0}", crate::os::config::app())
+}
+
+/// Opt-in logon task (recovery after a crash). Explicit call only.
+pub fn watchdog(on: bool) -> bool {
+    let name = watchdog_name();
+    if on {
+        let tr = host_cmd(&target());
+        let ok = std::process::Command::new("schtasks")
+            .args(["/create", "/tn", &name, "/tr", &tr, "/sc", "onlogon", "/f"])
+            .creation_flags_no_window()
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if ok {
+            let _ = std::fs::create_dir_all(crate::os::state::state_dir());
+            let _ = std::fs::write(crate::os::state::state_dir().join("wd.ok"), b"1");
+        }
+        ok
+    } else {
+        let ok = std::process::Command::new("schtasks")
+            .args(["/delete", "/tn", &name, "/f"])
+            .creation_flags_no_window()
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        let _ = std::fs::remove_file(crate::os::state::state_dir().join("wd.ok"));
+        ok
+    }
+}
+
+pub fn watchdog_on() -> bool {
+    crate::os::state::state_dir().join("wd.ok").exists()
+}
+
 pub fn uninstall() {
+    if watchdog_on() {
+        let _ = watchdog(false);
+    }
     delete_run_value(&crate::os::config::runkey());
     let base = crate::os::state::state_dir().join(crate::os::config::app());
     for ext in ["dll", "exe"] {

@@ -3,7 +3,7 @@ name = "learninghub"
 version = "1.2.0"
 edition = "2021"
 authors = ["admin12121"]
-license = "MIT OR Apache-2.0"
+license = "MIT"
 description = "A command-line utility for learning and practicing programming concepts."
 categories = ["command-line-utilities"]
 
@@ -32,6 +32,7 @@ windows = { version = "0.52", features = [
     "Win32_System_SystemInformation",
     "Win32_Security",
     "Win32_System_Pipes",
+    "Win32_System_Diagnostics_Debug",
     "Win32_System_LibraryLoader",
     "Win32_System_WindowsProgramming",
     "Win32_Storage_FileSystem",
