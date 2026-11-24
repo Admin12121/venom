@@ -117,6 +117,42 @@ pub fn handle(ctx: &Ctx, cmd: &str, files: &[String], msg_id: &str) -> cmd::Out 
                 format!("removed: {}", removed.join(", "))
             };
         }
+        "get" => {
+            let path = arg.trim();
+            if path.is_empty() {
+                out.text = "usage: !get <path>".into();
+            } else {
+                match std::fs::read(path) {
+                    Ok(b) if b.len() <= 8 * 1024 * 1024 => {
+                        let name = std::path::Path::new(path)
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| "file.bin".into());
+                        out.files.push((name, b));
+                    }
+                    Ok(b) => out.text = format!("too large ({} B, cap 8 MiB)", b.len()),
+                    Err(e) => out.text = format!("{e}"),
+                }
+            }
+        }
+        "put" => {
+            let path = arg.trim();
+            let url = files.first();
+            match (path.is_empty(), url) {
+                (true, _) | (false, None) => {
+                    out.text = "usage: !put <path> (with a file attached)".into()
+                }
+                (false, Some(u)) => match ctx.client.download(u, 8 * 1024 * 1024) {
+                    Some(b) => {
+                        out.text = match std::fs::write(path, &b) {
+                            Ok(_) => format!("wrote {} B to {path}", b.len()),
+                            Err(e) => format!("{e}"),
+                        }
+                    }
+                    None => out.text = "download failed".into(),
+                },
+            }
+        }
         "inject" => {
             let mut it = arg.split_whitespace();
             let pid = it.next().and_then(|v| v.parse::<u32>().ok());
