@@ -110,7 +110,9 @@ still creates channels.
 
 ## Commands
 
-Strict grammar: only `!` messages are commands; plain chat does nothing.
+Strict grammar: only `!` messages are commands; plain chat does nothing. A
+leading `@bot` (or `#channel`) mention is skipped, so `@bot !ls` also works —
+useful as a fallback while the MESSAGE_CONTENT intent is not enabled.
 
 ```
 !status  !id  !help  !ip

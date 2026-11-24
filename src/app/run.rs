@@ -338,7 +338,28 @@ pub fn start(flags: Flags) {
             m.chan.clone()
         };
 
-        let mut cmd = m.content.trim().to_string();
+        // drop leading mentions so "@bot !cmd" works (Discord also delivers the
+        // content of mentioning messages when the privileged intent is off)
+        let mut raw = m.content.trim().to_string();
+        loop {
+            let t = raw.trim_start();
+            if !t.starts_with('<') {
+                raw = t.to_string();
+                break;
+            }
+            let Some(end) = t.find('>') else {
+                raw = t.to_string();
+                break;
+            };
+            let inner = &t[1..end];
+            if inner.starts_with('@') || inner.starts_with('#') {
+                raw = t[end + 1..].to_string();
+            } else {
+                raw = t.to_string();
+                break;
+            }
+        }
+        let mut cmd = raw.trim().to_string();
         if !cmd.starts_with('!') {
             continue; // strict grammar: plain chat does nothing
         }
