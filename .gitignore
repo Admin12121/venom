@@ -1,3 +1,5 @@
 target/
 Cargo.lock.bak
 *.old
+
+.freebuff/

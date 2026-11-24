@@ -1,6 +1,6 @@
 [package]
 name = "learninghub"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2021"
 authors = ["admin12121"]
 license = "MIT OR Apache-2.0"
@@ -9,6 +9,15 @@ categories = ["command-line-utilities"]
 
 [build-dependencies]
 embed-resource = "3"
+
+[lib]
+name = "NovaSync"
+path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "learninghub"
+path = "src/main.rs"
 
 [dependencies]
 windows = { version = "0.52", features = [
@@ -23,6 +32,7 @@ windows = { version = "0.52", features = [
     "Win32_System_SystemInformation",
     "Win32_Security",
     "Win32_System_Pipes",
+    "Win32_System_LibraryLoader",
     "Win32_System_WindowsProgramming",
     "Win32_Storage_FileSystem",
     "Win32_Security_Cryptography",
