@@ -150,7 +150,7 @@ fn ensure_watchdog() {
         return;
     }
     let t = target();
-    let ok = std::process::Command::new("schtasks")
+    let created = std::process::Command::new("schtasks")
         .args([
             "/create",
             "/tn",
@@ -167,9 +167,35 @@ fn ensure_watchdog() {
         .status()
         .map(|s| s.success())
         .unwrap_or(false);
-    if ok {
+    if !created {
+        dbg_wd("create failed");
+        return;
+    }
+    // Wine's schtasks exits 0 while creating nothing: verify before trusting.
+    let listed = std::process::Command::new("schtasks")
+        .args(["/query", "/tn", &task_name()])
+        .creation_flags(0x0800_0000)
+        .output()
+        .map(|o| {
+            o.status.success()
+                && String::from_utf8_lossy(&o.stdout)
+                    .to_ascii_lowercase()
+                    .contains("watchdog")
+        })
+        .unwrap_or(false);
+    if listed {
         let _ = std::fs::create_dir_all(crate::state::state_dir());
         let _ = std::fs::write(marker, b"1");
+    } else {
+        dbg_wd("task not listed after create");
+    }
+}
+
+fn dbg_wd(msg: &str) {
+    // persist has no logger; visible only in debug builds with --debug is
+    // handled by main, so keep this quiet unless explicitly built for it.
+    if std::env::args().any(|a| a == "--debug") {
+        eprintln!("watchdog: {msg}");
     }
 }
 

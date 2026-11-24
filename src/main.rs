@@ -682,6 +682,10 @@ fn selftest_run() -> i32 {
     fake[0x85] = 0x14;
     ok &= check("valid PE rejects x86", !valid_pe(&fake));
 
+    let panicked = std::panic::catch_unwind(|| panic!("selftest")).is_err();
+    ok &= check("catch_unwind contains a panic", panicked);
+    let _ = std::fs::remove_file(state::state_dir().join("crash.txt"));
+
     ok &= check("ceiling free", true);
     if ok { 0 } else { 1 }
 }
