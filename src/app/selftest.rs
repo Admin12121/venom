@@ -77,7 +77,7 @@ pub fn run() -> i32 {
         "json: retry_after float",
         json::num_field(r#"{"retry_after": 2.5}"#, "retry_after") == Some(2.5),
     );
-    let frame = r#"{"t":"MESSAGE_CREATE","s":42,"op":0,"d":{"id":"7","content":"!status","author":{"id":"3"}}}"#;
+    let frame = r#"{"t":"MESSAGE_CREATE","s":42,"op":0,"d":{"id":"7","channel_id":"9","content":"!status","author":{"id":"3"}}}"#;
     ok &= check(
         "json: gateway op/seq",
         json::num_field(frame, "op") == Some(0.0) && json::num_field(frame, "s") == Some(42.0),
@@ -87,6 +87,14 @@ pub fn run() -> i32 {
         json::obj_field(frame, "d")
             .map(|d| d.contains("!status"))
             .unwrap_or(false),
+    );
+    // the exact gateway path: d is wrapped and parsed as a message
+    let parsed = json::obj_field(frame, "d")
+        .map(|d| json::messages(&format!("[{d}]")))
+        .unwrap_or_default();
+    ok &= check(
+        "json: gateway frame yields the command",
+        parsed.len() == 1 && parsed[0].content == "!status" && parsed[0].chan == "9",
     );
 
     let (code, out, _, to, trunc) = cmd::run_process(&[
