@@ -156,7 +156,14 @@ fn run_process_std_io(
 
     let mut child = match cmd.spawn() {
         Ok(c) => c,
-        Err(e) => return (127, Vec::new(), format!("{e}").into_bytes(), false, false),
+        Err(e) => {
+            let msg = if e.kind() == std::io::ErrorKind::NotFound {
+                format!("not found: {} — `!cmd <line>` runs cmd internals", argv[0])
+            } else {
+                format!("{e}")
+            };
+            return (127, Vec::new(), msg.into_bytes(), false, false);
+        }
     };
 
     let job = make_job();

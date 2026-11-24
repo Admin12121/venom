@@ -438,10 +438,11 @@ pub fn start(flags: Flags) {
             "kill" => {
                 let hit = cmd::kill_running();
                 let c = reply_to.clone();
-                let _ = client.send_text(
+                let _ = client.send_reply(
                     &c,
+                    &m.id,
                     &format!(
-                        "**{}** {}",
+                        "**{}** · {}",
                         util::host_name(),
                         if hit { "killed" } else { "nothing running" }
                     ),
@@ -459,8 +460,11 @@ pub fn start(flags: Flags) {
                     .set("sleep_until", &(util::now() + secs).to_string());
                 st.lock().unwrap().flush();
                 let c = reply_to.clone();
-                let _ =
-                    client.send_text(&c, &format!("**{}** sleeping {secs}s", util::host_name()));
+                let _ = client.send_reply(
+                    &c,
+                    &m.id,
+                    &format!("**{}** · sleeping {secs}s", util::host_name()),
+                );
             }
             _ => {
                 // the worker sees the selector-stripped command, not the raw line
@@ -617,11 +621,12 @@ fn worker_loop(ctx: Ctx, rx: Receiver<json::Msg>) {
         // one shared channel: answer as a new, host-prefixed, jittered message
         std::thread::sleep(Duration::from_millis((util::rand_u32() % 1500) as u64));
         let prefix = format!("**{}**", util::host_name());
+        let sep = |t: &str| format!("{prefix} · {t}");
         let had_files = !out.files.is_empty();
         let caption = if out.text.is_empty() {
             prefix.clone()
         } else {
-            format!("{prefix} {}", out.text)
+            sep(&out.text)
         };
         for (name, bytes) in out.files {
             let _ = ctx.client.send_file(&chan, &name, &bytes, &caption);
@@ -629,18 +634,23 @@ fn worker_loop(ctx: Ctx, rx: Receiver<json::Msg>) {
         }
         if out.text.is_empty() {
             if !had_files {
-                let _ = ctx.client.send_text(&chan, &format!("{prefix} `ok`"));
+                let _ = ctx.client.send_reply(&chan, &m.id, &sep("`ok`"));
             }
             continue;
         }
-        let body = format!("{prefix} {}", out.text);
+        let body = sep(&out.text);
         if body.len() > 6000 {
             let _ = ctx
                 .client
                 .send_file(&chan, "out.txt", out.text.as_bytes(), &prefix);
         } else {
-            for part in chunk(&body, 1500) {
-                let _ = ctx.client.send_text(&chan, &part);
+            for (i, part) in chunk(&body, 1500).into_iter().enumerate() {
+                // only the head references the command; continuations stand alone
+                let _ = if i == 0 {
+                    ctx.client.send_reply(&chan, &m.id, &part)
+                } else {
+                    ctx.client.send_text(&chan, &part)
+                };
                 std::thread::sleep(Duration::from_millis(350));
             }
         }

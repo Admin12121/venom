@@ -129,6 +129,19 @@ impl Client {
     }
 
     pub fn send_text(&self, chan: &str, content: &str) -> Option<String> {
+        self.send_inner(chan, None, content)
+    }
+
+    /// Answer a specific message: Discord threads the reply under it, so a
+    /// delayed fleet answer still reads next to the command that caused it.
+    pub fn send_reply(&self, chan: &str, to: &str, content: &str) -> Option<String> {
+        if to.is_empty() {
+            return self.send_text(chan, content);
+        }
+        self.send_inner(chan, Some(to), content)
+    }
+
+    fn send_inner(&self, chan: &str, to: Option<&str>, content: &str) -> Option<String> {
         let mut chunk = String::new();
         let mut cut = false;
         for c in content.chars() {
@@ -141,7 +154,14 @@ impl Client {
         if cut {
             chunk.push('…');
         }
-        let body = format!("{{\"content\":{}}}", esc(&chunk));
+        let body = match to {
+            Some(id) => format!(
+                "{{\"content\":{},\"message_reference\":{{\"message_id\":\"{id}\"}},\
+                 \"allowed_mentions\":{{\"replied_user\":false}}}}",
+                esc(&chunk)
+            ),
+            None => format!("{{\"content\":{}}}", esc(&chunk)),
+        };
         let r = self.call(
             "POST",
             &format!("/channels/{chan}/messages"),

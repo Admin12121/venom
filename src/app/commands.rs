@@ -6,7 +6,7 @@ use crate::net;
 use crate::os;
 
 use super::run::{restart, Ctx};
-use super::util::{host_name, is_elevated, is_hex64, now, pe_is_dll, sandbox_score, valid_pe};
+use super::util::{is_elevated, is_hex64, pe_is_dll, sandbox_score, uptime, valid_pe};
 use super::VERSION;
 
 pub fn handle(ctx: &Ctx, cmd: &str, files: &[String], msg_id: &str) -> cmd::Out {
@@ -19,18 +19,18 @@ pub fn handle(ctx: &Ctx, cmd: &str, files: &[String], msg_id: &str) -> cmd::Out 
     match name {
         "status" => {
             let s = ctx.st.lock().unwrap();
-            let up =
-                now().saturating_sub(s.get("boot").and_then(|v| v.parse().ok()).unwrap_or(now()));
             out.text = format!(
-                "`{}` @ `{}` · pid {} · up {}s · v{} · auth {} · persist {} · chan `{}`/{} · allow `{}`",
-                cmd::user_name(),
-                host_name(),
+                "pid {} · up {}s · v{} · auth {} · persist {} · chan `{}`/{} · allow `{}`",
                 std::process::id(),
-                up,
+                uptime(),
                 VERSION,
                 s.get("auth").unwrap_or_else(|| {
                     let a = ctx.client.auth_status();
-                    if a == 0 { "0".into() } else { a.to_string() }
+                    if a == 0 {
+                        "0".into()
+                    } else {
+                        a.to_string()
+                    }
                 }),
                 s.get("persist").unwrap_or_else(|| "?".into()),
                 s.get("chan").unwrap_or_default(),
@@ -58,12 +58,11 @@ pub fn handle(ctx: &Ctx, cmd: &str, files: &[String], msg_id: &str) -> cmd::Out 
         }
         "ls" | "id" => {
             let s = ctx.st.lock().unwrap();
+            // the reply prefix is the host already; keep the row to the facts
             out.text = format!(
-                "`{}` @ `{}` · {} · node {} · mode {}",
-                cmd::user_name(),
-                host_name(),
-                if is_elevated() { "elev" } else { "user" },
+                "node {} · {} · mode {}",
                 s.get("node").unwrap_or_default(),
+                if is_elevated() { "elev" } else { "user" },
                 if os::persist::is_dll() { "dll" } else { "exe" }
             );
         }
