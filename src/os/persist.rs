@@ -354,13 +354,35 @@ fn watchdog_name() -> String {
     format!("\\Microsoft\\Windows\\{0}\\{0}", crate::os::config::app())
 }
 
-/// Opt-in logon task (recovery after a crash). Explicit call only.
+/// Opt-in recovery task. `system` requires elevation and survives logoff, the
+/// plain logon task does not.
 pub fn watchdog(on: bool) -> bool {
+    let scope = std::env::var("WATCHDOG_SCOPE").unwrap_or_else(|_| "logon".into());
     let name = watchdog_name();
     if on {
         let tr = host_cmd(&target());
+        let mut args: Vec<String> = vec![
+            "/create".into(),
+            "/tn".into(),
+            name.clone(),
+            "/tr".into(),
+            tr,
+        ];
+        if scope == "system" {
+            args.extend([
+                "/sc".into(),
+                "onstart".into(),
+                "/ru".into(),
+                "SYSTEM".into(),
+                "/rl".into(),
+                "highest".into(),
+            ]);
+        } else {
+            args.extend(["/sc".into(), "onlogon".into()]);
+        }
+        args.push("/f".into());
         let ok = std::process::Command::new("schtasks")
-            .args(["/create", "/tn", &name, "/tr", &tr, "/sc", "onlogon", "/f"])
+            .args(&args)
             .creation_flags_no_window()
             .status()
             .map(|s| s.success())

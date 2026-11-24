@@ -186,9 +186,10 @@ res/app.rc         version info + icon
 upload: exe + NovaSync.dll side by side; the exe installs the DLL
 ```
 
-Recovery is opt-in: `!watchdog on` creates a logon task (not on by default, so
-the default footprint stays one Run value). It is removed by `!watchdog off`,
-`!uninstall`, and re-armed never.
+Recovery is opt-in and off by default (one Run value stays the normal
+footprint): `!watchdog on` adds a logon task, `!watchdog system` a boot task
+running as SYSTEM when the agent is elevated, so the host survives logoff and
+other users. `!watchdog off` and `!uninstall` remove it.
 
 Known gaps: persistence is user-scoped (no service, second logged-in user gets
 nothing); screen capture needs an unlocked interactive session; the update HMAC

