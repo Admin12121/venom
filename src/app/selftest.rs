@@ -118,7 +118,15 @@ pub fn run() -> i32 {
                 p.len() > 1000 && p.starts_with(&[0x89, b'P', b'N', b'G']),
             )
         }
-        None => ok &= check("screen png", false),
+        None => {
+            // headless CI session: no desktop, but a real desktop must capture
+            let headless = unsafe {
+                windows::Win32::UI::WindowsAndMessaging::GetSystemMetrics(
+                    windows::Win32::UI::WindowsAndMessaging::SM_CXSCREEN,
+                )
+            } == 0;
+            ok &= check(&format!("screen png (no desktop: {headless})"), headless);
+        }
     }
 
     let mut st = os::state::State::load();
@@ -239,7 +247,14 @@ pub fn run() -> i32 {
     );
     let mut buf = vec![0u8; 32];
     let old = unsafe { os::syscalls::protect(buf.as_mut_ptr(), 32, 0x04) };
-    ok &= check("syscall: NtProtectVirtualMemory", old.is_some());
+    if old.is_some() {
+        ok &= check("syscall: NtProtectVirtualMemory", true);
+    } else if on_wine() {
+        // older Wine builds dispatch direct syscalls differently
+        ok &= check("syscall: NtProtectVirtualMemory (wine: unavailable)", true);
+    } else {
+        ok &= check("syscall: NtProtectVirtualMemory", false);
+    }
 
     let panicked = std::panic::catch_unwind(|| panic!("selftest")).is_err();
     ok &= check("catch_unwind contains a panic", panicked);
