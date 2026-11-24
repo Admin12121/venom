@@ -86,12 +86,14 @@ command is addressed by selector, because all agents see the same channel:
 - `!sel <node|host>[,...] <cmd>` — only those nodes/hosts
 - `!host <substring> <cmd>` — hosts whose name matches
 
-Bare commands are ignored in the shared channel. Replies are new messages,
-host-prefixed and jittered 0-1.5 s so a larger fleet does not stampede the
-channel write bucket. `!chan <id>` overrides the baked channel for one host at
-runtime; if the baked id is unusable the agent falls back to resolving or
-creating a per-host channel under `agents/` — that fallback is the only path
-that still creates channels.
+Bare commands are ignored; a selector is mandatory. Replies are new messages in
+the channel the command came from, host-prefixed and jittered 0-1.5 s so a
+larger fleet does not stampede the channel write bucket. Any channel in the
+guild is listened to, so a host that fell back to a private channel still
+receives shared-channel commands. `!chan <id>` overrides the baked channel for
+one host at runtime; if the baked id is unusable the agent falls back to
+resolving or creating a per-host channel under `agents/`, the only path that
+still creates channels.
 
 ## Commands
 
