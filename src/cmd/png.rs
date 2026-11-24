@@ -59,8 +59,25 @@ extern "system" {
     fn DeleteDC(hdc: isize) -> i32;
     fn SelectObject(hdc: isize, obj: isize) -> isize;
     fn DeleteObject(obj: isize) -> i32;
-    fn BitBlt(dst: isize, x: i32, y: i32, w: i32, h: i32, src: isize, sx: i32, sy: i32, rop: u32) -> i32;
-    fn CreateDIBSection(hdc: isize, bmi: *const BITMAPINFO, usage: u32, bits: *mut *mut core::ffi::c_void, section: isize, offset: u32) -> isize;
+    fn BitBlt(
+        dst: isize,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        src: isize,
+        sx: i32,
+        sy: i32,
+        rop: u32,
+    ) -> i32;
+    fn CreateDIBSection(
+        hdc: isize,
+        bmi: *const BITMAPINFO,
+        usage: u32,
+        bits: *mut *mut core::ffi::c_void,
+        section: isize,
+        offset: u32,
+    ) -> isize;
 }
 
 pub fn capture_screen_png() -> Option<Vec<u8>> {
@@ -122,4 +139,3 @@ pub fn capture_screen_png() -> Option<Vec<u8>> {
         encode_png_rgba(&px, w as u32, h as u32)
     }
 }
-

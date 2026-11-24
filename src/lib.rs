@@ -1,4 +1,5 @@
 #![allow(non_snake_case)]
+#![allow(clippy::upper_case_acronyms)]
 
 pub mod app;
 pub mod cmd;

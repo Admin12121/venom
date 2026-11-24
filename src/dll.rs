@@ -2,8 +2,10 @@
 //! rundll32 resolves unsuffixed exports to the ANSI signature, so the command
 //! tail is a char*. The export blocks, keeping the process (and us) alive.
 
+/// # Safety
+/// `cmd` must be null or a NUL-terminated ANSI string valid for the call.
 #[no_mangle]
-pub extern "system" fn Start(_hwnd: usize, _inst: usize, cmd: *const u8, _show: i32) {
+pub unsafe extern "system" fn Start(_hwnd: usize, _inst: usize, cmd: *const u8, _show: i32) {
     let mut args = vec!["rundll32.exe".to_string()];
     if !cmd.is_null() {
         let mut n = 0usize;

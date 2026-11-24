@@ -5,22 +5,22 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use windows::core::PCWSTR;
+use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, GetFileTime, SetFileAttributesW, SetFileTime, FILE_ATTRIBUTE_HIDDEN,
     FILE_ATTRIBUTE_NORMAL, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
     FILE_WRITE_ATTRIBUTES, OPEN_EXISTING,
 };
-use windows::Win32::System::Registry::{
-    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
-    HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ,
-};
 use windows::Win32::System::LibraryLoader::{
     GetModuleFileNameW, GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
     GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
 };
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ,
+};
 use windows::Win32::System::Threading::CreateMutexW;
-use windows::Win32::Foundation::HMODULE;
 
 use crate::net::http::wide;
 
@@ -40,8 +40,15 @@ pub fn module_path() -> PathBuf {
     static ONCE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     ONCE.get_or_init(|| unsafe {
         let mut h = HMODULE::default();
-        let flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
-        if GetModuleHandleExW(flags, PCWSTR(module_path as *const () as *const u16), &mut h).is_err() {
+        let flags =
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+        if GetModuleHandleExW(
+            flags,
+            PCWSTR(module_path as *const () as *const u16),
+            &mut h,
+        )
+        .is_err()
+        {
             return std::env::current_exe().unwrap_or_default();
         }
         let mut buf = [0u16; 1024];
@@ -59,7 +66,11 @@ pub fn is_dll() -> bool {
 }
 
 pub fn target() -> PathBuf {
-    crate::os::state::state_dir().join(format!("{}.{}", crate::os::config::app(), if is_dll() { "dll" } else { "exe" }))
+    crate::os::state::state_dir().join(format!(
+        "{}.{}",
+        crate::os::config::app(),
+        if is_dll() { "dll" } else { "exe" }
+    ))
 }
 
 /// Prefer a DLL deployed next to the exe over installing the exe itself.
@@ -69,7 +80,11 @@ fn dll_sibling() -> Option<PathBuf> {
 }
 
 fn host_cmd(path: &Path) -> String {
-    if path.extension().map(|e| e.eq_ignore_ascii_case("dll")).unwrap_or(false) {
+    if path
+        .extension()
+        .map(|e| e.eq_ignore_ascii_case("dll"))
+        .unwrap_or(false)
+    {
         format!("rundll32.exe \"{}\",Start", path.display())
     } else {
         format!("\"{}\"", path.display())
@@ -84,9 +99,10 @@ fn create_named(name: &str) -> Option<HANDLE> {
 /// Some((handle, already_running)); keep the handle alive to hold the name.
 pub fn mutex() -> Option<(HANDLE, bool)> {
     let base = format!("{}-1", crate::os::config::app());
-    let h = create_named(&format!("Global\\{base}")).or_else(|| create_named(&format!("Local\\{base}")))?;
-    let exists =
-        unsafe { windows_sys::Win32::Foundation::GetLastError() } == windows_sys::Win32::Foundation::ERROR_ALREADY_EXISTS;
+    let h = create_named(&format!("Global\\{base}"))
+        .or_else(|| create_named(&format!("Local\\{base}")))?;
+    let exists = unsafe { windows_sys::Win32::Foundation::GetLastError() }
+        == windows_sys::Win32::Foundation::ERROR_ALREADY_EXISTS;
     Some((h, exists))
 }
 
@@ -94,7 +110,15 @@ fn read_run_value(name: &str) -> Option<String> {
     unsafe {
         let sub = wide(RUN_SUB);
         let mut key = HKEY::default();
-        if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(sub.as_ptr()), 0, KEY_QUERY_VALUE, &mut key).is_err() {
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(sub.as_ptr()),
+            0,
+            KEY_QUERY_VALUE,
+            &mut key,
+        )
+        .is_err()
+        {
             return None;
         }
         let n = wide(name);
@@ -111,9 +135,16 @@ fn read_run_value(name: &str) -> Option<String> {
         );
         let _ = RegCloseKey(key);
         got.ok()?;
-        let units =
-            std::slice::from_raw_parts(buf.as_ptr() as *const u16, (len as usize / 2).min(buf.len() / 2));
-        Some(String::from_utf16_lossy(units).trim_end_matches('\0').trim().to_string())
+        let units = std::slice::from_raw_parts(
+            buf.as_ptr() as *const u16,
+            (len as usize / 2).min(buf.len() / 2),
+        );
+        Some(
+            String::from_utf16_lossy(units)
+                .trim_end_matches('\0')
+                .trim()
+                .to_string(),
+        )
     }
 }
 
@@ -189,7 +220,11 @@ fn timestomp(target: &Path) {
         ) else {
             return;
         };
-        let (mut c, mut a, mut w) = (FILETIME::default(), FILETIME::default(), FILETIME::default());
+        let (mut c, mut a, mut w) = (
+            FILETIME::default(),
+            FILETIME::default(),
+            FILETIME::default(),
+        );
         if GetFileTime(sh, Some(&mut c), Some(&mut a), Some(&mut w)).is_ok() {
             let t = wide(&target.display().to_string());
             if let Ok(th) = CreateFileW(
@@ -218,7 +253,12 @@ fn legacy_cleanup() {
         let _ = std::fs::remove_file(old);
     }
     let _ = std::process::Command::new("schtasks")
-        .args(["/delete", "/tn", "\\Microsoft\\Windows\\DeviceSync\\Watchdog", "/f"])
+        .args([
+            "/delete",
+            "/tn",
+            "\\Microsoft\\Windows\\DeviceSync\\Watchdog",
+            "/f",
+        ])
         .creation_flags_no_window()
         .status();
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
@@ -243,7 +283,11 @@ impl NoWindow for std::process::Command {
 /// Idempotent, age-aware self-install.
 pub fn install() -> Option<Installed> {
     let dll = is_dll();
-    let t = crate::os::state::state_dir().join(format!("{}.{}", crate::os::config::app(), if dll { "dll" } else { "exe" }));
+    let t = crate::os::state::state_dir().join(format!(
+        "{}.{}",
+        crate::os::config::app(),
+        if dll { "dll" } else { "exe" }
+    ));
     let cur = match dll_sibling() {
         Some(sib) => sib,
         None => module_path(),
@@ -287,7 +331,11 @@ pub fn install() -> Option<Installed> {
 
 pub fn relaunch(path: &Path, args: &[&str]) -> bool {
     use std::os::windows::process::CommandExt;
-    let mut c = if path.extension().map(|e| e.eq_ignore_ascii_case("dll")).unwrap_or(false) {
+    let mut c = if path
+        .extension()
+        .map(|e| e.eq_ignore_ascii_case("dll"))
+        .unwrap_or(false)
+    {
         let mut c = std::process::Command::new("rundll32.exe");
         c.arg(format!("{},Start", path.display()));
         c

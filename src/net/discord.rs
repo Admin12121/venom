@@ -35,7 +35,12 @@ impl Client {
     }
 
     fn url(&self, path: &str) -> String {
-        format!("https://{}{}{}", crate::os::config::host(), crate::os::config::api(), path)
+        format!(
+            "https://{}{}{}",
+            crate::os::config::host(),
+            crate::os::config::api(),
+            path
+        )
     }
 
     fn wait_pause(&self) {
@@ -55,7 +60,13 @@ impl Client {
         }
     }
 
-    pub fn call(&self, method: &str, path: &str, body: Option<(&[u8], &str)>, cap: usize) -> Option<Resp> {
+    pub fn call(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<(&[u8], &str)>,
+        cap: usize,
+    ) -> Option<Resp> {
         let mut tries = 0;
         loop {
             tries += 1;
@@ -75,7 +86,10 @@ impl Client {
 
             // Proactive: if the bucket is empty, wait for its reset.
             if r.header("X-RateLimit-Remaining") == Some("0") {
-                if let Some(s) = r.header("X-RateLimit-Reset-After").and_then(|v| v.parse::<f64>().ok()) {
+                if let Some(s) = r
+                    .header("X-RateLimit-Reset-After")
+                    .and_then(|v| v.parse::<f64>().ok())
+                {
                     self.pause_for(s);
                 }
             }
@@ -87,7 +101,9 @@ impl Client {
                         .header("X-RateLimit-Reset-After")
                         .and_then(|v| v.parse::<f64>().ok())
                         .or_else(|| r.header("Retry-After").and_then(|v| v.parse::<f64>().ok()))
-                        .or_else(|| json::num_field(&String::from_utf8_lossy(&r.body), "retry_after"))
+                        .or_else(|| {
+                            json::num_field(&String::from_utf8_lossy(&r.body), "retry_after")
+                        })
                         .unwrap_or(1.5);
                     self.pause_for(wait);
                     continue;
@@ -154,8 +170,13 @@ impl Client {
 
     pub fn delete_message(&self, chan: &str, msg: &str) -> bool {
         matches!(
-            self.call("DELETE", &format!("/channels/{chan}/messages/{msg}"), None, 65536)
-                .map(|r| r.status),
+            self.call(
+                "DELETE",
+                &format!("/channels/{chan}/messages/{msg}"),
+                None,
+                65536
+            )
+            .map(|r| r.status),
             Some(204) | Some(200)
         )
     }
@@ -203,7 +224,12 @@ impl Client {
     /// Find our channel by name, create it, or fall back to any usable text
     /// channel when the bot cannot create one.
     pub fn resolve(&self, guild: &str, name: &str) -> Option<(String, How)> {
-        let r = self.call("GET", &format!("/guilds/{guild}/channels"), None, 2 * 1024 * 1024)?;
+        let r = self.call(
+            "GET",
+            &format!("/guilds/{guild}/channels"),
+            None,
+            2 * 1024 * 1024,
+        )?;
         if r.status != 200 {
             return None;
         }
@@ -212,8 +238,12 @@ impl Client {
         let mut hit = None;
         let mut first_text = None;
         for o in json::objects(&body) {
-            let Some(n) = json::str_field(o, "name") else { continue };
-            let ty = json::str_field(o, "type").and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+            let Some(n) = json::str_field(o, "name") else {
+                continue;
+            };
+            let ty = json::str_field(o, "type")
+                .and_then(|v| v.parse::<u32>().ok())
+                .unwrap_or(0);
             let id = json::str_field(o, "id");
             if ty == 4 && n.eq_ignore_ascii_case(&crate::os::config::category()) {
                 cat = id.clone();
@@ -231,16 +261,27 @@ impl Client {
             return Some((id, How::Named));
         }
 
-        let cat_id = cat.or_else(|| self.create_channel(guild, &crate::os::config::category(), 4, None));
+        let cat_id =
+            cat.or_else(|| self.create_channel(guild, &crate::os::config::category(), 4, None));
         if let Some(id) = self.create_channel(guild, name, 0, cat_id.as_deref()) {
             return Some((id, How::Created));
         }
         first_text.map(|id| (id, How::Fallback))
     }
 
-    fn create_channel<'a>(&self, guild: &str, name: &str, ty: u32, parent: Option<&'a str>) -> Option<String> {
+    fn create_channel(
+        &self,
+        guild: &str,
+        name: &str,
+        ty: u32,
+        parent: Option<&str>,
+    ) -> Option<String> {
         let body = match parent {
-            Some(p) => format!("{{\"name\":{},\"type\":{},\"parent_id\":\"{p}\"}}", esc(name), ty),
+            Some(p) => format!(
+                "{{\"name\":{},\"type\":{},\"parent_id\":\"{p}\"}}",
+                esc(name),
+                ty
+            ),
             None => format!("{{\"name\":{},\"type\":{}}}", esc(name), ty),
         };
         let r = self.call(

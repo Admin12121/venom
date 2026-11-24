@@ -22,8 +22,8 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, SetInformationJobObject, TerminateJobObject,
-    JobObjectExtendedLimitInformation, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+    SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
 };
 use windows::Win32::System::Pipes::CreatePipe;
@@ -31,8 +31,8 @@ use windows::Win32::System::Threading::{
     CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
     InitializeProcThreadAttributeList, OpenProcess, ResumeThread, UpdateProcThreadAttribute,
     WaitForSingleObject, EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST,
-    PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, PROCESS_CREATE_PROCESS, PROCESS_INFORMATION,
-    PROCESS_SET_QUOTA, PROCESS_TERMINATE, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+    PROCESS_CREATE_PROCESS, PROCESS_INFORMATION, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
+    PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, STARTF_USESTDHANDLES, STARTUPINFOEXW,
 };
 
 use super::shell::parse_cmdline;
@@ -105,9 +105,11 @@ fn make_job() -> Option<Job> {
     }
 }
 
+type Pumped = Arc<Mutex<(Vec<u8>, bool)>>;
+
 // Keeps draining after CAP so the child never sees a closed pipe; extra bytes
 // are dropped and the truncation flag is set.
-fn pump<R: Read + Send + 'static>(mut r: R) -> (Arc<Mutex<(Vec<u8>, bool)>>, std::thread::JoinHandle<()>) {
+fn pump<R: Read + Send + 'static>(mut r: R) -> (Pumped, std::thread::JoinHandle<()>) {
     let buf = Arc::new(Mutex::new((Vec::new(), false)));
     let b2 = buf.clone();
     let h = std::thread::spawn(move || {
@@ -132,7 +134,10 @@ fn pump<R: Read + Send + 'static>(mut r: R) -> (Arc<Mutex<(Vec<u8>, bool)>>, std
     (buf, h)
 }
 
-fn run_process_std_io(argv: &[String], input: Option<Vec<u8>>) -> (i32, Vec<u8>, Vec<u8>, bool, bool) {
+fn run_process_std_io(
+    argv: &[String],
+    input: Option<Vec<u8>>,
+) -> (i32, Vec<u8>, Vec<u8>, bool, bool) {
     if argv.is_empty() {
         return (0, Vec::new(), Vec::new(), false, false);
     }
@@ -210,7 +215,6 @@ fn run_process_std_io(argv: &[String], input: Option<Vec<u8>>) -> (i32, Vec<u8>,
     (code, so.0, se.0, timed_out, so.1 || se.1)
 }
 
-
 fn quote_arg(a: &str) -> String {
     if !a.is_empty() && !a.contains([' ', '\t', '"']) {
         return a.to_string();
@@ -262,7 +266,9 @@ fn explorer_handle() -> Option<HANDLE> {
         if Process32FirstW(snap, &mut pe).is_ok() {
             loop {
                 let end = pe.szExeFile.iter().position(|&c| c == 0).unwrap_or(0);
-                if String::from_utf16_lossy(&pe.szExeFile[..end]).eq_ignore_ascii_case("explorer.exe") {
+                if String::from_utf16_lossy(&pe.szExeFile[..end])
+                    .eq_ignore_ascii_case("explorer.exe")
+                {
                     if let Ok(h) = OpenProcess(PROCESS_CREATE_PROCESS, false, pe.th32ProcessID) {
                         found = Some(h);
                         break;
@@ -349,7 +355,8 @@ fn spawn_spoofed(argv: &[String], input: Option<Vec<u8>>) -> Option<Spawned> {
         si.lpAttributeList = list;
         // Wine inherits handles from the attributed parent and loses our pipes;
         // real Windows inherits from the creator, so spoofing stays enabled there.
-        let parent = if std::env::var_os("SPAWN_NOPARENT").is_some() || crate::app::util::on_wine() {
+        let parent = if std::env::var_os("SPAWN_NOPARENT").is_some() || crate::app::util::on_wine()
+        {
             None
         } else {
             explorer_handle()
@@ -391,7 +398,8 @@ fn spawn_spoofed(argv: &[String], input: Option<Vec<u8>>) -> Option<Spawned> {
             None,
             None,
             true,
-            EXTENDED_STARTUPINFO_PRESENT | windows::Win32::System::Threading::CREATE_NO_WINDOW
+            EXTENDED_STARTUPINFO_PRESENT
+                | windows::Win32::System::Threading::CREATE_NO_WINDOW
                 | windows::Win32::System::Threading::CREATE_SUSPENDED,
             None,
             PCWSTR::null(),
@@ -412,14 +420,19 @@ fn spawn_spoofed(argv: &[String], input: Option<Vec<u8>>) -> Option<Spawned> {
         if std::env::var_os("SPAWN_DEBUG").is_some() {
             eprintln!("spawn: create = {r:?} pid={}", pi.dwProcessId);
             if let Ok(sn) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) {
-                let mut q = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+                let mut q = PROCESSENTRY32W {
+                    dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+                    ..Default::default()
+                };
                 if Process32FirstW(sn, &mut q).is_ok() {
                     loop {
                         if q.th32ProcessID == pi.dwProcessId {
                             eprintln!("spawn: peb parent={}", q.th32ParentProcessID);
                             break;
                         }
-                        if Process32NextW(sn, &mut q).is_err() { break; }
+                        if Process32NextW(sn, &mut q).is_err() {
+                            break;
+                        }
                     }
                 }
                 let _ = CloseHandle(sn);
@@ -490,7 +503,8 @@ fn reap(sp: Spawned) -> (i32, Vec<u8>, Vec<u8>, bool, bool) {
                         }
                     } else {
                         unsafe {
-                            let _ = windows::Win32::System::Threading::TerminateProcess(sp.proc, 124);
+                            let _ =
+                                windows::Win32::System::Threading::TerminateProcess(sp.proc, 124);
                         }
                     }
                     let _ = unsafe { WaitForSingleObject(sp.proc, 5000) };
@@ -515,7 +529,10 @@ pub fn run_process(argv: &[String]) -> (i32, Vec<u8>, Vec<u8>, bool, bool) {
 }
 
 /// Same as run_process but with optional stdin bytes.
-pub fn run_process_io(argv: &[String], input: Option<Vec<u8>>) -> (i32, Vec<u8>, Vec<u8>, bool, bool) {
+pub fn run_process_io(
+    argv: &[String],
+    input: Option<Vec<u8>>,
+) -> (i32, Vec<u8>, Vec<u8>, bool, bool) {
     if argv.is_empty() {
         return (0, Vec::new(), Vec::new(), false, false);
     }
@@ -548,5 +565,3 @@ pub fn run_line(line: &str) -> Out {
     }
     Out::t(s)
 }
-
-

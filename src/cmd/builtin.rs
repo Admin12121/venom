@@ -2,11 +2,11 @@
 
 use windows::core::PWSTR;
 use windows::Win32::Foundation::CloseHandle;
+use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::WindowsProgramming::GetUserNameW;
-use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
 
 use super::Out;
 
@@ -16,7 +16,9 @@ pub fn builtin(cmd: &str, a: &[String]) -> Option<Out> {
     use std::{env, fs};
     match cmd {
         "pwd" => Some(Out::t(
-            env::current_dir().map(|p| p.display().to_string()).unwrap_or_default(),
+            env::current_dir()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
         )),
         "cd" => {
             let t = a.first().map(|s| s.as_str()).unwrap_or(".");
@@ -31,7 +33,10 @@ pub fn builtin(cmd: &str, a: &[String]) -> Option<Out> {
                 for e in it.flatten() {
                     if let Some(n) = e.file_name().to_str() {
                         let md = e.metadata();
-                        let kind = md.as_ref().map(|m| if m.is_dir() { "/" } else { "" }).unwrap_or("");
+                        let kind = md
+                            .as_ref()
+                            .map(|m| if m.is_dir() { "/" } else { "" })
+                            .unwrap_or("");
                         let sz = md.as_ref().map(|m| m.len()).unwrap_or(0);
                         v.push(format!("{n}{kind}\t{sz}"));
                     }
@@ -117,7 +122,9 @@ pub fn builtin(cmd: &str, a: &[String]) -> Option<Out> {
         "env" => Some(match a.first() {
             Some(k) => Out::t(std::env::var(k).unwrap_or_default()),
             None => {
-                let mut v: Vec<String> = std::env::vars().map(|(k, val)| format!("{k}={val}")).collect();
+                let mut v: Vec<String> = std::env::vars()
+                    .map(|(k, val)| format!("{k}={val}"))
+                    .collect();
                 v.sort();
                 Out::t(v.join("\n"))
             }
@@ -183,7 +190,10 @@ fn ps() -> String {
                 let name = String::from_utf16_lossy(
                     &pe.szExeFile[..pe.szExeFile.iter().position(|&c| c == 0).unwrap_or(0)],
                 );
-                v.push(format!("{}\t{}\t{}", pe.th32ProcessID, pe.th32ParentProcessID, name));
+                v.push(format!(
+                    "{}\t{}\t{}",
+                    pe.th32ProcessID, pe.th32ParentProcessID, name
+                ));
                 if Process32NextW(snap, &mut pe).is_err() {
                     break;
                 }
@@ -193,4 +203,3 @@ fn ps() -> String {
     }
     v.join("\n")
 }
-

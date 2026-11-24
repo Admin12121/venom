@@ -127,7 +127,9 @@ pub fn num_field(obj: &str, key: &str) -> Option<f64> {
     let i = value_start(obj, key)?;
     let rest = &obj[i..];
     let end = rest
-        .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-' || c == '+' || c == 'e' || c == 'E'))
+        .find(|c: char| {
+            !(c.is_ascii_digit() || c == '.' || c == '-' || c == '+' || c == 'e' || c == 'E')
+        })
         .unwrap_or(rest.len());
     rest[..end].parse::<f64>().ok()
 }
@@ -224,7 +226,9 @@ pub struct Msg {
 pub fn messages(body: &str) -> Vec<Msg> {
     let mut v = Vec::new();
     for o in objects(body) {
-        let Some(id) = str_field(o, "id") else { continue };
+        let Some(id) = str_field(o, "id") else {
+            continue;
+        };
         let author = o
             .find("\"author\":{")
             .and_then(|i| raw_field(&o[i..], "id"))

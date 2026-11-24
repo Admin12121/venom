@@ -1,0 +1,51 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: toolchain
+        run: |
+          rustup toolchain install stable --component clippy,rustfmt --target x86_64-pc-windows-gnu
+          rustup default stable
+
+      - name: mingw + wine
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mingw-w64 wine64
+
+      - name: fmt
+        run: cargo fmt --check
+
+      - name: clippy
+        run: cargo clippy --target x86_64-pc-windows-gnu -- -D warnings
+
+      - name: build
+        run: cargo build --release --target x86_64-pc-windows-gnu
+
+      - name: selftest (exe and DLL host)
+        run: |
+          set -euo pipefail
+          export WINEPREFIX="$HOME/.wine-ci" WINEDEBUG=-all
+          export WINEDLLOVERRIDES="mscoree,mshtml="
+          WINE=$(command -v wine || command -v wine64)
+          "$WINE" cmd /c echo ok >/dev/null 2>&1 || true
+          LOG="$WINEPREFIX/drive_c/users/$USER/AppData/Local/NovaSync Labs/NovaSync/selftest.txt"
+          echo "== exe =="
+          timeout 300 "$WINE" target/x86_64-pc-windows-gnu/release/learninghub.exe --selftest
+          grep -q '^FAIL' "$LOG" && { cat "$LOG"; exit 1; } || true
+          grep -q 'PASS catch_unwind' "$LOG"
+          rm -f "$LOG"
+          echo "== dll =="
+          DLL=$(printf 'Z:%s' "$PWD/target/x86_64-pc-windows-gnu/release/NovaSync.dll")
+          timeout 300 "$WINE" rundll32.exe "$DLL,Start" --selftest
+          grep -q '^FAIL' "$LOG" && { cat "$LOG"; exit 1; } || true
+          grep -q 'PASS parent spoofed' "$LOG"
+          echo "selftest ok"

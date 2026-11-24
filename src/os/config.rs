@@ -1,4 +1,3 @@
-
 // Build-time obfuscated constants. The 16-byte XOR key is generated per build
 // (BUILD_KEY=hex to pin it); plaintext never lands in .rdata.
 include!(concat!(env!("OUT_DIR"), "/secrets.rs"));

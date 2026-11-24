@@ -20,7 +20,10 @@ pub struct Out {
 
 impl Out {
     pub fn t(s: impl Into<String>) -> Out {
-        Out { text: s.into(), files: Vec::new() }
+        Out {
+            text: s.into(),
+            files: Vec::new(),
+        }
     }
 }
 

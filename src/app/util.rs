@@ -124,7 +124,9 @@ pub fn pid_of_name(name: Option<&str>, parent_of: Option<u32>) -> Option<u32> {
         )
         .ok()?;
         let mut pe = windows::Win32::System::Diagnostics::ToolHelp::PROCESSENTRY32W {
-            dwSize: std::mem::size_of::<windows::Win32::System::Diagnostics::ToolHelp::PROCESSENTRY32W>() as u32,
+            dwSize: std::mem::size_of::<
+                windows::Win32::System::Diagnostics::ToolHelp::PROCESSENTRY32W,
+            >() as u32,
             ..Default::default()
         };
         let mut out = None;
@@ -144,7 +146,9 @@ pub fn pid_of_name(name: Option<&str>, parent_of: Option<u32>) -> Option<u32> {
                         break;
                     }
                 }
-                if windows::Win32::System::Diagnostics::ToolHelp::Process32NextW(snap, &mut pe).is_err() {
+                if windows::Win32::System::Diagnostics::ToolHelp::Process32NextW(snap, &mut pe)
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -192,7 +196,13 @@ pub fn local_offset() -> u64 {
             ((t.wHour as u64) * 60 + t.wMinute as u64) * 60 + t.wSecond as u64
         };
         let diff = lm(&l) as i64 - lm(&s) as i64;
-        let diff = if diff < -43200 { diff + 86400 } else if diff > 43200 { diff - 86400 } else { diff };
+        let diff = if diff < -43200 {
+            diff + 86400
+        } else if diff > 43200 {
+            diff - 86400
+        } else {
+            diff
+        };
         diff.max(0) as u64
     }
 }
@@ -233,4 +243,3 @@ pub fn pe_is_dll(b: &[u8]) -> bool {
 pub fn is_hex64(s: &str) -> bool {
     s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit())
 }
-

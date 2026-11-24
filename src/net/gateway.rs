@@ -18,7 +18,10 @@ unsafe impl Send for Sock {}
 unsafe impl Sync for Sock {}
 
 fn wide(s: &str) -> Vec<u16> {
-    OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+    OsStr::new(s)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
 }
 
 pub struct Session {
@@ -38,7 +41,13 @@ impl Ws {
     fn connect() -> Option<Ws> {
         unsafe {
             let agent = wide("Mozilla/5.0");
-            let sess = WinHttpOpen(agent.as_ptr(), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, std::ptr::null(), std::ptr::null(), 0);
+            let sess = WinHttpOpen(
+                agent.as_ptr(),
+                WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+            );
             if sess.is_null() {
                 return None;
             }
@@ -98,7 +107,12 @@ impl Ws {
                 WinHttpCloseHandle(sess);
                 return None;
             }
-            Some(Ws { sess, conn, req, sock })
+            Some(Ws {
+                sess,
+                conn,
+                req,
+                sock,
+            })
         }
     }
 
@@ -130,7 +144,17 @@ impl Ws {
             return Recv::Dead;
         }
         if ty == WINHTTP_WEB_SOCKET_CLOSE_BUFFER_TYPE {
-            return Recv::Closed;
+            // the close frame payload is status (network order) + reason.
+            // Wine sends no payload, so an unknown code stays 0 (retryable).
+            let code = if read >= 2 {
+                u16::from_be_bytes([buf[0], buf[1]])
+            } else {
+                0
+            };
+            if std::env::var_os("EVDEBUG").is_some() {
+                eprintln!("close code={code} raw={read}");
+            }
+            return Recv::Closed(code);
         }
         buf.truncate(read as usize);
         Recv::Data(String::from_utf8_lossy(&buf).into_owned(), ty)
@@ -156,8 +180,22 @@ impl Drop for Ws {
 
 enum Recv {
     Data(String, i32),
-    Closed,
+    Closed(u16),
     Dead,
+}
+
+/// Why a session ended.
+pub enum End {
+    /// clean night/sleep quiesce; reconnect when allowed
+    Quiesce,
+    /// resumeable drop; exponential backoff
+    Retry,
+    /// token or intents rejected; wait long
+    Fatal(u16),
+}
+
+fn fatal(code: u16) -> bool {
+    matches!(code, 4004 | 4010 | 4011 | 4012 | 4013 | 4014)
 }
 
 fn identify(sess: &Session, token: &str) -> String {
@@ -179,8 +217,11 @@ pub fn run(
     sess: &mut Session,
     tx: &std::sync::mpsc::Sender<Msg>,
     quiet: &dyn Fn() -> bool,
-) -> Result<(), ()> {
-    let ws = Ws::connect().ok_or(())?;
+    cursor: &mut String,
+) -> End {
+    let Some(ws) = Ws::connect() else {
+        return End::Retry;
+    };
 
     let interval = Arc::new(AtomicU64::new(0));
     let acked = Arc::new(AtomicU64::new(0));
@@ -199,11 +240,17 @@ pub fn run(
                 if let Some(h) = hb.take() {
                     let _ = h.join();
                 }
-                return Err(());
+                return End::Retry;
             }
-            Recv::Closed => {
+            Recv::Closed(code) => {
                 stop.store(true, Ordering::Relaxed);
-                break;
+                return if fatal(code) {
+                    End::Fatal(code)
+                } else if code == 1000 || code == 1001 {
+                    End::Quiesce
+                } else {
+                    End::Retry
+                };
             }
             Recv::Data(text, ty) => {
                 pending.push_str(&text);
@@ -220,7 +267,8 @@ pub fn run(
                 }
                 match op {
                     10 => {
-                        let iv = json::num_field(&text, "heartbeat_interval").unwrap_or(41_250.0) as u64;
+                        let iv =
+                            json::num_field(&text, "heartbeat_interval").unwrap_or(41_250.0) as u64;
                         interval.store(iv, Ordering::Relaxed);
                         if first {
                             first = false;
@@ -293,7 +341,11 @@ pub fn run(
                         acked.fetch_add(1, Ordering::Relaxed);
                     }
                     1 => {
-                        let seq = if sess.seq > 0 { format!("{}", sess.seq) } else { "null".into() };
+                        let seq = if sess.seq > 0 {
+                            format!("{}", sess.seq)
+                        } else {
+                            "null".into()
+                        };
                         let _ = ws.send(&format!("{{\"op\":1,\"d\":{seq}}}"));
                     }
                     7 => {
@@ -329,6 +381,7 @@ pub fn run(
                         } else if t == "MESSAGE_CREATE" {
                             if let Some(d) = json::obj_field(&text, "d") {
                                 for m in json::messages(&format!("[{d}]")) {
+                                    *cursor = m.id.clone();
                                     let _ = tx.send(m);
                                 }
                             }
@@ -348,10 +401,6 @@ pub fn run(
     if let Some(h) = hb {
         let _ = h.join();
     }
-    // a session that never dispatched (bad token, 4004) must back off
-    if sess.seq > 0 {
-        Ok(())
-    } else {
-        Err(())
-    }
+    // never dispatched: treat as retryable, the caller backs off
+    End::Retry
 }

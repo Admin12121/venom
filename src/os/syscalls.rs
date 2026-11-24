@@ -1,4 +1,3 @@
-
 // Direct syscalls: SSNs are parsed from the on-disk ntdll image (not the
 // hooked in-memory copy) and issued with a raw `syscall` instruction.
 // Scope: virtual-memory protection/alloc, enough for patching and injection.
@@ -15,7 +14,8 @@ pub struct Ssns {
 static SSNS: OnceLock<Option<Ssns>> = OnceLock::new();
 
 fn rd32(b: &[u8], o: usize) -> Option<u32> {
-    b.get(o..o + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+    b.get(o..o + 4)
+        .map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
 }
 fn rd16(b: &[u8], o: usize) -> Option<u16> {
     b.get(o..o + 2).map(|s| u16::from_le_bytes([s[0], s[1]]))
@@ -126,6 +126,10 @@ unsafe fn call5(ssn: u32, a: usize, b: usize, c: usize, d: usize, e: usize) -> u
 }
 
 /// Change protection directly through the kernel. Falls back to Win32.
+///
+/// # Safety
+/// `addr` must point into a committed region of this process and `len` must
+/// stay inside that region for the lifetime of the call.
 pub unsafe fn protect(addr: *mut u8, len: usize, new: u32) -> Option<u32> {
     if let Some(s) = resolve() {
         let mut base = addr as usize;
@@ -170,7 +174,12 @@ pub fn mem_ssn(name: &str) -> Option<u32> {
         let stub = std::slice::from_raw_parts(p as usize as *const u8, 32);
         for (j, &b) in stub.iter().enumerate() {
             if b == 0xB8 {
-                let ssn = u32::from_le_bytes([*stub.get(j + 1)?, *stub.get(j + 2)?, *stub.get(j + 3)?, *stub.get(j + 4)?]);
+                let ssn = u32::from_le_bytes([
+                    *stub.get(j + 1)?,
+                    *stub.get(j + 2)?,
+                    *stub.get(j + 3)?,
+                    *stub.get(j + 4)?,
+                ]);
                 if ssn < 0x800 {
                     return Some(ssn);
                 }

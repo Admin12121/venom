@@ -1,4 +1,3 @@
-
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -36,7 +35,16 @@ fn protect(data: &[u8]) -> Option<Vec<u8>> {
     unsafe {
         let input = as_blob(data);
         let mut out = CRYPT_INTEGER_BLOB::default();
-        CryptProtectData(&input, PCWSTR::null(), None, None, None, UI_FORBIDDEN, &mut out).ok()?;
+        CryptProtectData(
+            &input,
+            PCWSTR::null(),
+            None,
+            None,
+            None,
+            UI_FORBIDDEN,
+            &mut out,
+        )
+        .ok()?;
         if out.pbData.is_null() {
             return None;
         }

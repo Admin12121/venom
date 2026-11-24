@@ -62,7 +62,6 @@ pub fn run_cmd(line: &str) -> Out {
     Out::t(s)
 }
 
-
 #[derive(PartialEq, Clone, Copy)]
 enum Sep {
     Seq,
@@ -230,7 +229,11 @@ struct Step {
 fn one_stage(seg: &str, input: Option<Vec<u8>>) -> Step {
     let parts = parse_cmdline(&expand_env(seg));
     let Some(first) = parts.first().cloned() else {
-        return Step { code: 0, data: Vec::new(), err: String::new() };
+        return Step {
+            code: 0,
+            data: Vec::new(),
+            err: String::new(),
+        };
     };
     let args: Vec<String> = parts[1..].to_vec();
     if let Some(o) = builtin::builtin(alias(&first), &args) {
@@ -238,7 +241,11 @@ fn one_stage(seg: &str, input: Option<Vec<u8>>) -> Step {
         if o.text.contains("usage:") {
             err.push_str(&o.text);
         }
-        return Step { code: 0, data: o.text.into_bytes(), err };
+        return Step {
+            code: 0,
+            data: o.text.into_bytes(),
+            err,
+        };
     }
     let mut argv = vec![first.clone()];
     argv.extend(args);
@@ -247,7 +254,11 @@ fn one_stage(seg: &str, input: Option<Vec<u8>>) -> Step {
     if to {
         err.push_str("\n[timeout]");
     }
-    Step { code, data: so, err }
+    Step {
+        code,
+        data: so,
+        err,
+    }
 }
 
 /// Own shell. `|`, `;`, `&&`, `||`, `>`, `>>`, `<`, `%VAR%`, cmd-style aliases.
@@ -313,7 +324,13 @@ pub fn run_shell(line: &str) -> Out {
             if last {
                 match &out_redir {
                     Redir::Out(p, append) => {
-                        let mut f = match std::fs::OpenOptions::new().create(true).write(true).append(*append).truncate(!*append).open(p) {
+                        let mut f = match std::fs::OpenOptions::new()
+                            .create(true)
+                            .write(true)
+                            .append(*append)
+                            .truncate(!*append)
+                            .open(p)
+                        {
                             Ok(f) => f,
                             Err(e) => {
                                 pipe_err.push_str(&format!("{e}\n"));
@@ -353,4 +370,3 @@ pub fn run_shell(line: &str) -> Out {
     }
     Out::t(text)
 }
-

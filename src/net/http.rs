@@ -1,4 +1,3 @@
-
 // Minimal WinHTTP client: one connection per request, short timeouts, capped reads.
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
@@ -6,7 +5,10 @@ use std::os::windows::ffi::OsStrExt;
 use windows_sys::Win32::Networking::WinHttp::*;
 
 pub fn wide(s: &str) -> Vec<u16> {
-    OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+    OsStr::new(s)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
 }
 
 pub struct Resp {
@@ -25,18 +27,12 @@ impl Resp {
 }
 
 pub fn split_url(url: &str) -> Option<(bool, String, String)> {
-    let (secure, rest) = if let Some(r) = url.strip_prefix("https://") {
-        (true, r)
-    } else if let Some(r) = url.strip_prefix("http://") {
-        (false, r)
-    } else {
-        return None;
+    let (secure, rest) = match url.strip_prefix("https://") {
+        Some(r) => (true, r),
+        None => (false, url.strip_prefix("http://")?),
     };
-    let (host, path) = match rest.find('/') {
-        Some(i) => (&rest[..i], &rest[i..]),
-        None => (rest, "/"),
-    };
-    Some((secure, host.to_string(), path.to_string()))
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    Some((secure, host.to_string(), format!("/{path}")))
 }
 
 fn open_session(host: &str, port: u16) -> Option<(*mut core::ffi::c_void, *mut core::ffi::c_void)> {

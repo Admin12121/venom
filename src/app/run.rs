@@ -3,7 +3,6 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-
 use crate::cmd;
 use crate::json;
 use crate::net;
@@ -59,12 +58,15 @@ fn wait_for_mutex(ms: u64) -> Option<windows::Win32::Foundation::HANDLE> {
 
 pub fn restart(args: &[&str]) -> ! {
     let t = os::persist::target();
-    let p = if t.exists() { t } else { std::env::current_exe().unwrap_or_default() };
+    let p = if t.exists() {
+        t
+    } else {
+        std::env::current_exe().unwrap_or_default()
+    };
     let _ = os::persist::relaunch(&p, args);
     std::thread::sleep(Duration::from_millis(300));
     std::process::exit(0)
 }
-
 
 pub fn start(flags: Flags) {
     let takeover = flags.wait;
@@ -77,7 +79,10 @@ pub fn start(flags: Flags) {
     .collect();
 
     let inst = os::persist::install();
-    util::dbg(&format!("install={:?}", inst.as_ref().map(|i| (i.copied, i.registered))));
+    util::dbg(&format!(
+        "install={:?}",
+        inst.as_ref().map(|i| (i.copied, i.registered))
+    ));
     let cur = os::persist::module_path();
     if let Some(i) = &inst {
         if cur != i.path && i.path.exists() && os::persist::relaunch(&i.path, &pass) {
@@ -101,7 +106,32 @@ pub fn start(flags: Flags) {
     let crash = std::fs::read_to_string(os::state::state_dir().join("crash.txt")).ok();
     let _ = std::fs::remove_file(os::state::state_dir().join("crash.txt"));
 
-    let token = st.lock().unwrap().get("token").unwrap_or_else(os::config::token);
+    // honest persistence status for !status
+    {
+        let mut s = st.lock().unwrap();
+        s.set(
+            "persist",
+            if inst.as_ref().map(|i| i.registered).unwrap_or(false) {
+                "ok"
+            } else {
+                "fail"
+            },
+        );
+    }
+    let token = st
+        .lock()
+        .unwrap()
+        .get("token")
+        .unwrap_or_else(os::config::token);
+    {
+        let mut s = st.lock().unwrap();
+        if token.is_empty() || token == "--token--" {
+            s.set("token_err", "1");
+        } else {
+            s.del("token_err");
+        }
+        s.flush();
+    }
     let client = Arc::new(net::discord::Client::new(token));
     let chan = Arc::new(Mutex::new(String::new()));
 
@@ -113,12 +143,36 @@ pub fn start(flags: Flags) {
     }
 
     // channel binding before any transport starts
-    let guild = st.lock().unwrap().get("guild").unwrap_or_else(os::config::guild);
+    let mut guild = st
+        .lock()
+        .unwrap()
+        .get("guild")
+        .unwrap_or_else(os::config::guild);
     let name = st.lock().unwrap().get("name").unwrap_or_else(chan_name);
     loop {
-        if guild.is_empty() {
-            std::thread::sleep(Duration::from_millis(util::jitter(30_000)));
-            continue;
+        let numeric = !guild.is_empty() && guild.chars().all(|c| c.is_ascii_digit());
+        if !numeric {
+            // a placeholder or stale value: ask the API for the bot's guilds
+            if let Some(r) = client.call("GET", "/users/@me/guilds", None, 256 * 1024) {
+                let body = String::from_utf8_lossy(&r.body).into_owned();
+                if let Some(o) = json::objects(&body).first() {
+                    if let Some(id) = json::str_field(o, "id") {
+                        guild = id;
+                    }
+                }
+            }
+            let mut s = st.lock().unwrap();
+            if !guild.is_empty() && guild.chars().all(|c| c.is_ascii_digit()) {
+                s.set("guild", &guild);
+                s.del("guild_err");
+                s.flush();
+            } else {
+                s.set("guild_err", "1");
+                s.flush();
+                drop(s);
+                std::thread::sleep(Duration::from_millis(util::jitter(60_000)));
+                continue;
+            }
         }
         match client.resolve(&guild, &name) {
             Some((id, how)) => {
@@ -137,7 +191,11 @@ pub fn start(flags: Flags) {
                 break;
             }
             None => {
-                let wait = if client.auth_status() != 0 { 300_000 } else { 30_000 };
+                let wait = if client.auth_status() != 0 {
+                    300_000
+                } else {
+                    30_000
+                };
                 std::thread::sleep(Duration::from_millis(util::jitter(wait)));
             }
         }
@@ -201,7 +259,10 @@ pub fn start(flags: Flags) {
             let c = chan.lock().unwrap().clone();
             if !c.is_empty() {
                 let s = st.lock().unwrap();
-                let ts = s.get("deny_ts").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+                let ts = s
+                    .get("deny_ts")
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .unwrap_or(0);
                 drop(s);
                 if util::now().saturating_sub(ts) > 60 {
                     st.lock().unwrap().set("deny_ts", &util::now().to_string());
@@ -217,7 +278,8 @@ pub fn start(flags: Flags) {
             "kill" => {
                 let hit = cmd::kill_running();
                 let c = chan.lock().unwrap().clone();
-                let _ = client.edit_text(&c, &m.id, if hit { "`killed`" } else { "nothing running" });
+                let _ =
+                    client.edit_text(&c, &m.id, if hit { "`killed`" } else { "nothing running" });
             }
             "sleep" => {
                 let secs = cmd
@@ -226,7 +288,9 @@ pub fn start(flags: Flags) {
                     .parse::<u64>()
                     .unwrap_or(300)
                     .min(86400 * 7);
-                st.lock().unwrap().set("sleep_until", &(util::now() + secs).to_string());
+                st.lock()
+                    .unwrap()
+                    .set("sleep_until", &(util::now() + secs).to_string());
                 st.lock().unwrap().flush();
                 let c = chan.lock().unwrap().clone();
                 let _ = client.edit_text(&c, &m.id, &format!("sleeping {secs}s"));
@@ -264,20 +328,75 @@ fn net_loop(
     let mut gateway_up = true;
 
     loop {
+        // parked by !sleep: hold the connection closed until the deadline
+        loop {
+            let wake = st
+                .lock()
+                .unwrap()
+                .get("sleep_until")
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(0);
+            let left = wake.saturating_sub(now());
+            if left == 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(left.clamp(1, 60)));
+        }
         if gateway_up {
             // quiesce overnight: 01:00-07:00 local, unless recently active
             let idle = last_active.lock().unwrap().elapsed() > Duration::from_secs(1200);
-            if (1..7).contains(&local_hour()) && idle {
+            let sleeping = st
+                .lock()
+                .unwrap()
+                .get("sleep_until")
+                .and_then(|v| v.parse::<u64>().ok())
+                .map(|w| now() < w)
+                .unwrap_or(false);
+            if sleeping || ((1..7).contains(&local_hour()) && idle) {
                 let until = wake_at(7);
                 let c = chan.lock().unwrap().clone();
-                if !c.is_empty() {
+                if !c.is_empty() && !sleeping {
                     let _ = client.send_text(&c, "zzz");
                 }
-                std::thread::sleep(Duration::from_secs(until.saturating_sub(now()).min(8 * 3600)));
+                let wait = if sleeping {
+                    300
+                } else {
+                    until.saturating_sub(now()).min(8 * 3600)
+                };
+                std::thread::sleep(Duration::from_secs(wait.max(1)));
+                continue;
             }
-            match net::gateway::run(&client.token, &mut sess, &tx, &|| false) {
-                Ok(()) => failures = 0,
-                Err(()) => {
+            let quiet = || {
+                let sleep = st
+                    .lock()
+                    .unwrap()
+                    .get("sleep_until")
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .map(|w| now() < w)
+                    .unwrap_or(false);
+                let idle = last_active.lock().unwrap().elapsed() > Duration::from_secs(1200);
+                sleep || ((1..7).contains(&local_hour()) && idle)
+            };
+            let mut cursor = st
+                .lock()
+                .unwrap()
+                .get("cursor")
+                .unwrap_or_else(|| "0".into());
+            let end = net::gateway::run(&client.token, &mut sess, &tx, &quiet, &mut cursor);
+            st.lock().unwrap().set("cursor", &cursor);
+            st.lock().unwrap().flush();
+            {
+                let mut o = own.lock().unwrap();
+                if o.is_empty() && !sess.own.is_empty() {
+                    *o = sess.own.clone();
+                }
+                if !o.is_empty() {
+                    st.lock().unwrap().del("auth");
+                }
+            }
+            match end {
+                net::gateway::End::Quiesce => failures = 0,
+                net::gateway::End::Retry => {
                     failures += 1;
                     let backoff = [2u64, 5, 15, 30][(failures as usize - 1).min(3)];
                     std::thread::sleep(Duration::from_secs(backoff));
@@ -286,11 +405,11 @@ fn net_loop(
                         failures = 0;
                     }
                 }
-            }
-            {
-                let mut o = own.lock().unwrap();
-                if o.is_empty() && !sess.own.is_empty() {
-                    *o = sess.own.clone();
+                net::gateway::End::Fatal(code) => {
+                    st.lock().unwrap().set("auth", &code.to_string());
+                    st.lock().unwrap().flush();
+                    let wait = jitter(300_000);
+                    std::thread::sleep(Duration::from_millis(wait));
                 }
             }
         } else {
@@ -302,7 +421,11 @@ fn net_loop(
                     std::thread::sleep(Duration::from_secs(30));
                     continue;
                 }
-                let cursor = st.lock().unwrap().get("cursor").unwrap_or_else(|| "0".into());
+                let cursor = st
+                    .lock()
+                    .unwrap()
+                    .get("cursor")
+                    .unwrap_or_else(|| "0".into());
                 for m in client.messages(&c, &cursor) {
                     st.lock().unwrap().set("cursor", &m.id);
                     st.lock().unwrap().flush();
@@ -340,14 +463,18 @@ fn worker_loop(ctx: Ctx, rx: Receiver<json::Msg>) {
             continue;
         }
         if out.text.len() > 6000 {
-            let _ = ctx.client.send_file(&chan, "out.txt", out.text.as_bytes(), "output");
+            let _ = ctx
+                .client
+                .send_file(&chan, "out.txt", out.text.as_bytes(), "output");
         } else if out.text.len() > 1500 {
             for part in chunk(&out.text, 1500) {
                 let _ = ctx.client.send_text(&chan, &part);
                 std::thread::sleep(Duration::from_millis(400));
             }
         } else {
-            let _ = ctx.client.edit_text(&chan, &m.id, &format!("```\n{}\n```", out.text.trim_end()));
+            let _ =
+                ctx.client
+                    .edit_text(&chan, &m.id, &format!("```\n{}\n```", out.text.trim_end()));
         }
     }
 }
