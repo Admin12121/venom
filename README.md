@@ -61,7 +61,7 @@ Strict grammar: only `!` messages are commands; plain chat does nothing.
 
 ```
 !status  !id  !help  !ip
-!shell <cmdline>   !exec <program> [args]   !psh <cmdline>
+!shell <line>   !cmd <line>   !exec <program> [args]   !psh <cmdline>
 !screenshot   !sleep <seconds>   !kill
 !defender [status|list|exclude|remove]
 !token <token>   !guild <id>   !chan <id>
@@ -126,4 +126,6 @@ Known gaps: persistence is user-scoped (no service, second logged-in user gets
 nothing); screen capture needs an unlocked interactive session; the update HMAC
 is a shared build secret, not a publisher signature; `state.bin` still contains
 the bot token (DPAPI-wrapped); parent spoofing is untested on real Windows and
-self-disables under Wine.
+self-disables under Wine. The own shell is not cmd-compatible everywhere: no
+`2>`, no `start`, no delayed expansion, and cmd builtins like `exit /b` or `ver`
+need `!cmd`.

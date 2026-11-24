@@ -189,7 +189,7 @@ fn pump<R: Read + Send + 'static>(mut r: R) -> (Arc<Mutex<(Vec<u8>, bool)>>, std
 }
 
 /// Run argv, return (exit code, stdout, stderr, timed_out, truncated).
-fn run_process_std(argv: &[String]) -> (i32, Vec<u8>, Vec<u8>, bool, bool) {
+fn run_process_std_io(argv: &[String], input: Option<Vec<u8>>) -> (i32, Vec<u8>, Vec<u8>, bool, bool) {
     if argv.is_empty() {
         return (0, Vec::new(), Vec::new(), false, false);
     }
@@ -197,8 +197,12 @@ fn run_process_std(argv: &[String]) -> (i32, Vec<u8>, Vec<u8>, bool, bool) {
     for a in &argv[1..] {
         cmd.arg(a);
     }
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
+    if input.is_some() {
+        cmd.stdin(Stdio::piped());
+    } else {
+        cmd.stdin(Stdio::null());
+    }
+    cmd.stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .creation_flags(CREATE_NO_WINDOW);
 
@@ -218,6 +222,13 @@ fn run_process_std(argv: &[String]) -> (i32, Vec<u8>, Vec<u8>, bool, bool) {
         }
     }
 
+    if let Some(bytes) = input {
+        use std::io::Write;
+        let mut si = child.stdin.take().unwrap();
+        std::thread::spawn(move || {
+            let _ = si.write_all(&bytes);
+        });
+    }
     let (out, jo) = pump(child.stdout.take().unwrap());
     let (err, je) = pump(child.stderr.take().unwrap());
     let start = Instant::now();
@@ -332,7 +343,7 @@ struct Spawned {
 }
 
 /// CreateProcessW with inherited pipes and a spoofed parent (explorer.exe).
-fn spawn_spoofed(argv: &[String]) -> Option<Spawned> {
+fn spawn_spoofed(argv: &[String], input: Option<Vec<u8>>) -> Option<Spawned> {
     unsafe {
         let sa = SECURITY_ATTRIBUTES {
             nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
@@ -353,22 +364,35 @@ fn spawn_spoofed(argv: &[String]) -> Option<Spawned> {
         {
             return None;
         }
-        let Ok(nul) = CreateFileW(
-            w!("NUL"),
-            GENERIC_READ.0,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
-            Some(&sa),
-            OPEN_EXISTING,
-            FILE_ATTRIBUTE_NORMAL,
-            None,
-        ) else {
-            return None;
-        };
+        // stdin: piped from the caller's bytes, or NUL
+        let mut in_r = HANDLE::default();
+        let mut in_w = HANDLE::default();
+        let nul;
+        if input.is_some() {
+            if CreatePipe(&mut in_r, &mut in_w, Some(&sa), 0).is_err() {
+                return None;
+            }
+            let _ = SetHandleInformation(in_r, HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0));
+            nul = HANDLE::default();
+        } else {
+            match CreateFileW(
+                w!("NUL"),
+                GENERIC_READ.0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                Some(&sa),
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                None,
+            ) {
+                Ok(h) => nul = h,
+                Err(_) => return None,
+            }
+        }
 
         let mut si = STARTUPINFOEXW::default();
         si.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
         si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-        si.StartupInfo.hStdInput = nul;
+        si.StartupInfo.hStdInput = if input.is_some() { in_r } else { nul };
         si.StartupInfo.hStdOutput = ow;
         si.StartupInfo.hStdError = ew;
 
@@ -407,7 +431,7 @@ fn spawn_spoofed(argv: &[String]) -> Option<Spawned> {
             }
         }
         // explicit inherit list: only the three std handles cross over
-        let mut inherit = [nul, ow, ew];
+        let mut inherit = [si.StartupInfo.hStdInput, ow, ew];
         let _ = UpdateProcThreadAttribute(
             list,
             0,
@@ -436,7 +460,11 @@ fn spawn_spoofed(argv: &[String]) -> Option<Spawned> {
         DeleteProcThreadAttributeList(list);
         let _ = CloseHandle(ow);
         let _ = CloseHandle(ew);
-        let _ = CloseHandle(nul);
+        if input.is_some() {
+            let _ = CloseHandle(in_r);
+        } else {
+            let _ = CloseHandle(nul);
+        }
         if let Some(p) = parent {
             let _ = CloseHandle(p);
         }
@@ -457,6 +485,32 @@ fn spawn_spoofed(argv: &[String]) -> Option<Spawned> {
             }
         }
         r.ok()?;
+        if let Some(bytes) = input {
+            if !bytes.is_empty() {
+                std::thread::spawn(move || {
+                    let mut off = 0usize;
+                    while off < bytes.len() {
+                        let n = (bytes.len() - off).min(32 * 1024);
+                        let mut wrote = 0u32;
+                        let ok = {
+                            windows::Win32::Storage::FileSystem::WriteFile(
+                                in_w,
+                                Some(&bytes[off..off + n]),
+                                Some(&mut wrote),
+                                None,
+                            )
+                        };
+                        if ok.is_err() || wrote == 0 {
+                            break;
+                        }
+                        off += wrote as usize;
+                    }
+                    let _ = CloseHandle(in_w);
+                });
+            } else {
+                let _ = CloseHandle(in_w);
+            }
+        }
         let _ = ResumeThread(pi.hThread);
         let _ = CloseHandle(pi.hThread);
         Some(Spawned {
@@ -516,12 +570,17 @@ fn reap(sp: Spawned) -> (i32, Vec<u8>, Vec<u8>, bool, bool) {
 }
 
 pub fn run_process(argv: &[String]) -> (i32, Vec<u8>, Vec<u8>, bool, bool) {
+    run_process_io(argv, None)
+}
+
+/// Same as run_process but with optional stdin bytes.
+pub fn run_process_io(argv: &[String], input: Option<Vec<u8>>) -> (i32, Vec<u8>, Vec<u8>, bool, bool) {
     if argv.is_empty() {
         return (0, Vec::new(), Vec::new(), false, false);
     }
-    match spawn_spoofed(argv) {
+    match spawn_spoofed(argv, input.clone()) {
         Some(sp) => reap(sp),
-        None => run_process_std(argv),
+        None => run_process_std_io(argv, input),
     }
 }
 
@@ -550,7 +609,8 @@ fn run_line(line: &str) -> Out {
     Out::t(s)
 }
 
-pub fn run_shell(line: &str) -> Out {
+/// Escape hatch: real cmd.exe semantics.
+pub fn run_cmd(line: &str) -> Out {
     let mut v = vec!["cmd".to_string(), "/c".to_string()];
     v.push(line.to_string());
     let (code, so, se, to, trunc) = run_process(&v);
@@ -568,6 +628,299 @@ pub fn run_shell(line: &str) -> Out {
         s = format!("[exit {code}]");
     }
     Out::t(s)
+}
+
+
+// ---------- own shell: pipes, redirection, sequencing, %VAR% ----------
+#[derive(PartialEq, Clone, Copy)]
+enum Sep {
+    Seq,
+    And,
+    Or,
+    Pipe,
+}
+
+enum Redir {
+    None,
+    Out(String, bool), // path, append
+    In(String),
+}
+
+fn split_ops(line: &str) -> Vec<(Sep, String)> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut q = false;
+    let mut qc = '\0';
+    let mut it = line.chars().peekable();
+    let mut sep = Sep::Seq;
+    while let Some(c) = it.next() {
+        if q {
+            cur.push(c);
+            if c == qc {
+                q = false;
+            }
+            continue;
+        }
+        match c {
+            '"' | '\'' => {
+                q = true;
+                qc = c;
+                cur.push(c);
+            }
+            '|' => {
+                let or = it.peek() == Some(&'|');
+                if or {
+                    it.next();
+                }
+                out.push((sep, cur.trim().to_string()));
+                cur.clear();
+                sep = if or { Sep::Or } else { Sep::Pipe };
+            }
+            '&' => {
+                let and = it.peek() == Some(&'&');
+                if and {
+                    it.next();
+                }
+                out.push((sep, cur.trim().to_string()));
+                cur.clear();
+                sep = if and { Sep::And } else { Sep::Seq };
+            }
+            ';' => {
+                out.push((sep, cur.trim().to_string()));
+                cur.clear();
+                sep = Sep::Seq;
+            }
+            _ => cur.push(c),
+        }
+    }
+    out.push((sep, cur.trim().to_string()));
+    out
+}
+
+fn expand_env(s: &str) -> String {
+    let mut o = String::new();
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        if c != '%' {
+            o.push(c);
+            continue;
+        }
+        let mut name = String::new();
+        let mut closed = false;
+        while let Some(&n) = it.peek() {
+            if n == '%' {
+                it.next();
+                closed = true;
+                break;
+            }
+            if !(n.is_ascii_alphanumeric() || n == '_' || n == '(' || n == ')') {
+                break;
+            }
+            name.push(n);
+            it.next();
+        }
+        if closed && !name.is_empty() {
+            o.push_str(&std::env::var(&name).unwrap_or_default());
+        } else {
+            o.push('%');
+            o.push_str(&name);
+        }
+    }
+    o
+}
+
+/// Strip `>`/`>>`/`<` (outside quotes) from one segment.
+fn parse_redir(seg: &str) -> (String, Redir) {
+    let mut q = false;
+    let mut qc = '\0';
+    let bytes: Vec<char> = seg.chars().collect();
+    let mut i = 0;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if q {
+            if c == qc {
+                q = false;
+            }
+            i += 1;
+            continue;
+        }
+        if c == '"' || c == '\'' {
+            q = true;
+            qc = c;
+            i += 1;
+            continue;
+        }
+        if c == '>' {
+            let append = bytes.get(i + 1) == Some(&'>');
+            let start = if append { i + 2 } else { i + 1 };
+            let path: String = bytes[start..].iter().collect();
+            let cmd: String = bytes[..i].iter().collect();
+            let path = path.trim().trim_matches('"').trim().to_string();
+            if path.is_empty() {
+                return (cmd.trim().to_string(), Redir::None);
+            }
+            return (cmd.trim().to_string(), Redir::Out(path, append));
+        }
+        if c == '<' && i > 0 {
+            let start = i + 1;
+            let path: String = bytes[start..].iter().collect();
+            let cmd: String = bytes[..i].iter().collect();
+            let path = path.trim().trim_matches('"').trim().to_string();
+            if path.is_empty() {
+                return (cmd.trim().to_string(), Redir::None);
+            }
+            return (cmd.trim().to_string(), Redir::In(path));
+        }
+        i += 1;
+    }
+    (seg.trim().to_string(), Redir::None)
+}
+
+fn alias(cmd: &str) -> &str {
+    match cmd.to_ascii_lowercase().as_str() {
+        "dir" => "ls",
+        "del" | "erase" => "rm",
+        "type" => "cat",
+        "copy" => "cp",
+        "move" => "mv",
+        "md" => "mkdir",
+        "rd" => "rmdir",
+        "set" => "env",
+        _ => cmd,
+    }
+}
+
+struct Step {
+    code: i32,
+    data: Vec<u8>,
+    err: String,
+}
+
+fn one_stage(seg: &str, input: Option<Vec<u8>>) -> Step {
+    let parts = parse_cmdline(&expand_env(seg));
+    let Some(first) = parts.first().cloned() else {
+        return Step { code: 0, data: Vec::new(), err: String::new() };
+    };
+    let args: Vec<String> = parts[1..].to_vec();
+    if let Some(o) = builtin(alias(&first), &args) {
+        let mut err = String::new();
+        if o.text.contains("usage:") {
+            err.push_str(&o.text);
+        }
+        return Step { code: 0, data: o.text.into_bytes(), err };
+    }
+    let mut argv = vec![first.clone()];
+    argv.extend(args);
+    let (code, so, se, to, _) = run_process_io(&argv, input);
+    let mut err = String::from_utf8_lossy(&se).into_owned();
+    if to {
+        err.push_str("\n[timeout]");
+    }
+    Step { code, data: so, err }
+}
+
+/// Own shell. `|`, `;`, `&&`, `||`, `>`, `>>`, `<`, `%VAR%`, cmd-style aliases.
+pub fn run_shell(line: &str) -> Out {
+    let segs = split_ops(line);
+    let mut text = String::new();
+    let mut last_code = 0i32;
+    let mut i = 0usize;
+
+    while i < segs.len() {
+        let (sep, first) = &segs[i];
+        match sep {
+            Sep::And if last_code != 0 => {
+                i += 1;
+                continue;
+            }
+            Sep::Or if last_code == 0 => {
+                i += 1;
+                continue;
+            }
+            _ => {}
+        }
+        // gather the pipeline for this group
+        let mut group: Vec<String> = vec![first.clone()];
+        while i + 1 < segs.len() && segs[i + 1].0 == Sep::Pipe {
+            i += 1;
+            group.push(segs[i].1.clone());
+        }
+        i += 1;
+
+        let mut input: Option<Vec<u8>> = None;
+        let mut out_redir = Redir::None;
+        let mut pipe_err = String::new();
+        let mut ok = true;
+
+        for (n, stage) in group.iter().enumerate() {
+            let (cmd, redir) = parse_redir(stage);
+            let last = n + 1 == group.len();
+            if last {
+                out_redir = redir;
+            } else if let Redir::In(p) = &redir {
+                match std::fs::read(p) {
+                    Ok(b) => input = Some(b),
+                    Err(e) => {
+                        pipe_err.push_str(&format!("{e}\n"));
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if cmd.is_empty() {
+                ok = false;
+                break;
+            }
+            let step = one_stage(&cmd, input.take());
+            last_code = step.code;
+            if !step.err.is_empty() {
+                pipe_err.push_str(&step.err);
+                if !pipe_err.ends_with('\n') {
+                    pipe_err.push('\n');
+                }
+            }
+            if last {
+                match &out_redir {
+                    Redir::Out(p, append) => {
+                        let mut f = match std::fs::OpenOptions::new().create(true).write(true).append(*append).truncate(!*append).open(p) {
+                            Ok(f) => f,
+                            Err(e) => {
+                                pipe_err.push_str(&format!("{e}\n"));
+                                ok = false;
+                                break;
+                            }
+                        };
+                        use std::io::Write;
+                        if f.write_all(&step.data).is_err() {
+                            ok = false;
+                        }
+                    }
+                    _ => text.push_str(&String::from_utf8_lossy(&step.data)),
+                }
+            } else {
+                input = Some(step.data);
+            }
+            if step.code != 0 && step.code != 1 {
+                // keep going through the pipeline unless the start failed
+                if step.code == 127 {
+                    break;
+                }
+            }
+        }
+        if !ok {
+            last_code = last_code.max(1);
+        }
+        if !pipe_err.is_empty() {
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(&pipe_err);
+        }
+    }
+    if text.trim().is_empty() {
+        text = format!("[exit {last_code}]");
+    }
+    Out::t(text)
 }
 
 fn builtin(cmd: &str, a: &[String]) -> Option<Out> {
