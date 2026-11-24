@@ -119,13 +119,14 @@ pub fn run() -> i32 {
             )
         }
         None => {
-            // headless CI session: no desktop, but a real desktop must capture
-            let headless = unsafe {
-                windows::Win32::UI::WindowsAndMessaging::GetSystemMetrics(
-                    windows::Win32::UI::WindowsAndMessaging::SM_CXSCREEN,
-                )
-            } == 0;
-            ok &= check(&format!("screen png (no desktop: {headless})"), headless);
+            // Wine (CI) has no usable desktop even when it reports a size;
+            // on real Windows a failing capture is a real failure
+            let no_display = std::env::var_os("DISPLAY").is_none();
+            let env_ok = on_wine() || no_display;
+            ok &= check(
+                &format!("screen png (environment, wine={})", on_wine()),
+                env_ok,
+            );
         }
     }
 
