@@ -158,7 +158,10 @@ fn run_process_std_io(
         Ok(c) => c,
         Err(e) => {
             let msg = if e.kind() == std::io::ErrorKind::NotFound {
-                format!("not found: {} — `!cmd <line>` runs cmd internals", argv[0])
+                format!(
+                    "not found: {}\nhint: `!cmd <line>` runs cmd internals",
+                    argv[0]
+                )
             } else {
                 format!("{e}")
             };

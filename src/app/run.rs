@@ -621,7 +621,9 @@ fn worker_loop(ctx: Ctx, rx: Receiver<json::Msg>) {
         // one shared channel: answer as a new, host-prefixed, jittered message
         std::thread::sleep(Duration::from_millis((util::rand_u32() % 1500) as u64));
         let prefix = format!("**{}**", util::host_name());
-        let sep = |t: &str| format!("{prefix} · {t}");
+        // host on its own line; the answer starts under it (long lines are
+        // hard to scan when everything sits in one paragraph)
+        let sep = |t: &str| format!("{prefix}\n{t}");
         let had_files = !out.files.is_empty();
         let caption = if out.text.is_empty() {
             prefix.clone()
