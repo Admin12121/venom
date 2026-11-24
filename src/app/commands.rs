@@ -125,8 +125,10 @@ pub fn handle(ctx: &Ctx, cmd: &str, files: &[String], msg_id: &str) -> cmd::Out 
                     break;
                 }
             }
+            ctx.st.lock().unwrap().del("crash");
+            ctx.st.lock().unwrap().flush();
             out.text = if removed.is_empty() {
-                "nothing to clean".into()
+                "state cleaned".into()
             } else {
                 format!("removed: {}", removed.join(", "))
             };
