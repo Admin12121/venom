@@ -76,8 +76,13 @@ PE32+ x64, keeps the previous image as `.old` and deletes it only after the new
 build has checked in successfully. Compute the MAC with:
 
 ```
-learninghub.exe --hmac build\NovaSync.exe
+# run the build that is CURRENTLY on the host; it writes build\NovaSync.exe.hmac
+& "$env:LOCALAPPDATA\NovaSync Labs\NovaSync\NovaSync.exe" --hmac build\NovaSync.exe
+Get-Content build\NovaSync.exe.hmac
 ```
+
+The MAC key is per build, so sign the new payload with the binary that will
+verify it (or pin `BUILD_KEY` across a release line so the key stays stable).
 
 `!rollback` restores `.old`. A revoked or rotated token can be replaced with
 `!token` (the command message is deleted afterwards).

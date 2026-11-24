@@ -147,15 +147,18 @@ fn main() {
         std::process::exit(0);
     }
     if let Some(i) = args.iter().position(|a| a == "--hmac") {
-        match args.get(i + 1).and_then(|p| std::fs::read(p).ok()) {
-            Some(b) => {
-                println!("{}", exec::hmac_hex(&b));
+        // stdout is lost in a GUI-subsystem build: always write <file>.hmac
+        let Some(path) = args.get(i + 1) else {
+            std::process::exit(2);
+        };
+        match std::fs::read(path) {
+            Ok(b) => {
+                let mac = exec::hmac_hex(&b);
+                println!("{mac}");
+                let _ = std::fs::write(format!("{path}.hmac"), &mac);
                 std::process::exit(0);
             }
-            None => {
-                eprintln!("usage: --hmac <file>");
-                std::process::exit(2);
-            }
+            Err(_) => std::process::exit(2),
         }
     }
 
