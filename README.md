@@ -150,8 +150,8 @@ src/cmd/png.rs     DIB screenshot + PNG encoder
 src/cmd/crypto.rs  SHA-256 / HMAC
 
 src/net.rs         net::discord (REST), net::gateway (WSS), net::http (WinHTTP)
-src/os.rs          os::persist, os::module, os::state, os::config,
-                   os::evasion, os::syscalls
+src/os.rs          os::persist (module identity + residency), os::state,
+                   os::config, os::evasion, os::syscalls
 src/json.rs        depth-aware Discord JSON scan
 res/app.rc         version info + icon
 upload: exe + NovaSync.dll side by side; the exe installs the DLL
