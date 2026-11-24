@@ -68,7 +68,7 @@ pub fn handle(ctx: &Ctx, cmd: &str, files: &[String], msg_id: &str) -> cmd::Out 
             );
         }
         "help" => {
-            out.text = "!status !ls !ip !shell <line> !cmd <line> !exec <p> [a] !psh <c> !psh2 <c> !screenshot !get <p> !put <p> !sleep <s> !kill !token [<t>|clear] !guild <id> !chan <id> !allow <id> !deny <id> !update <url> <hmac> !rollback !watchdog [on|system|off] !evasion !clean !defender [status|list|exclude|remove] !inject <pid> <dll> !mods <pid> !uninstall !exit".into();
+            out.text = "selectors: !ls, !all <cmd>, !sel <node|host> <cmd>, !host <substr> <cmd> | commands: !status !ls !ip !shell <line> !cmd <line> !exec <p> [a] !psh <c> !psh2 <c> !screenshot !get <p> !put <p> !sleep <s> !kill !token [<t>|clear] !guild <id> !chan <id> !allow <id> !deny <id> !update <url> <hmac> !rollback !watchdog [on|system|off] !evasion !clean !defender [status|list|exclude|remove] !inject <pid> <dll> !mods <pid> !uninstall !exit".into();
         }
         "shell" => out = cmd::run_shell(arg),
         "cmd" => out = cmd::run_cmd(arg),

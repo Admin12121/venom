@@ -342,35 +342,48 @@ pub fn start(flags: Flags) {
         if !cmd.starts_with('!') {
             continue; // strict grammar: plain chat does nothing
         }
-        // selectors work everywhere; in #broadcast they are mandatory
+        // selector: !all, !ls, !sel <ids>, !host <substr>, then the command.
+        // `!all !status`, `!all status` and `!sel a,b shell dir` all parse.
         let node = st.lock().unwrap().get("node").unwrap_or_default();
         let host = util::host_name().to_ascii_lowercase();
-        let (token, rest) = cmd.split_once(' ').unwrap_or((cmd.as_str(), ""));
-        let selector = matches!(token, "!all" | "!ls" | "!sel" | "!host");
-        if selector {
-            let hit = match token {
-                "!all" | "!ls" => true,
-                "!sel" => rest.split([',', ' ']).any(|v| {
-                    let v = v.trim();
-                    !v.is_empty() && (v == node || v.eq_ignore_ascii_case(&host))
-                }),
-                _ => {
-                    let want = rest.split(' ').next().unwrap_or("").to_ascii_lowercase();
-                    !want.is_empty() && host.contains(&want)
-                }
-            };
-            if !hit {
-                continue;
+        let (token, after) = cmd.split_once(' ').unwrap_or((cmd.as_str(), ""));
+        let mut tail = String::new();
+        let addressed = match token {
+            "!all" => {
+                tail = after.trim_start().to_string();
+                true
             }
-            cmd = if token == "!ls" {
-                "!ls".into()
-            } else {
-                format!("!{}", rest.trim_start())
-            };
-            *last_active.lock().unwrap() = Instant::now();
-        } else {
-            continue; // shared channel: every command needs a selector
+            "!ls" => {
+                tail = "ls".into();
+                true
+            }
+            "!sel" | "!host" => {
+                let (arg, rest) = after.split_once(' ').unwrap_or((after, ""));
+                let hit = if token == "!sel" {
+                    arg.split([',', ' ']).any(|v| {
+                        let v = v.trim();
+                        !v.is_empty() && (v == node || v.eq_ignore_ascii_case(&host))
+                    })
+                } else {
+                    let want = arg.trim().to_ascii_lowercase();
+                    !want.is_empty() && host.contains(&want)
+                };
+                if hit {
+                    tail = rest.trim_start().to_string();
+                }
+                hit
+            }
+            _ => false,
+        };
+        if !addressed {
+            continue;
         }
+        let tail = tail.strip_prefix('!').unwrap_or(&tail).trim().to_string();
+        if tail.is_empty() {
+            continue;
+        }
+        cmd = format!("!{tail}");
+        *last_active.lock().unwrap() = Instant::now();
 
         let reply_to = mchan.clone();
         let allowed = is_self || {
