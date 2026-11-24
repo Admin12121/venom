@@ -10,7 +10,7 @@ use crate::os;
 
 use super::commands::handle;
 use super::util::{self, chan_name, chunk, dbg, jitter, local_hour, now, wake_at};
-use super::Flags;
+use super::{Flags, VERSION};
 
 pub struct Ctx {
     pub client: Arc<net::discord::Client>,
@@ -281,6 +281,27 @@ pub fn start(flags: Flags) {
         s.flush();
     }
     *chan.lock().unwrap() = have;
+
+    // one line on the very first install, silent from then on
+    {
+        let first = st.lock().unwrap().get("seen").is_none();
+        if first {
+            let c = chan.lock().unwrap().clone();
+            let node = st.lock().unwrap().get("node").unwrap_or_default();
+            let _ = client.send_text(
+                &c,
+                &format!(
+                    "**{}** installed v{} · node {node} · {}",
+                    util::host_name(),
+                    VERSION,
+                    if os::persist::is_dll() { "dll" } else { "exe" }
+                ),
+            );
+            let mut s = st.lock().unwrap();
+            s.set("seen", "1");
+            s.flush();
+        }
+    }
 
     // quiet startup: no beacon, only pending-update bookkeeping
     {
