@@ -329,15 +329,15 @@ pub fn start(flags: Flags) {
         if is_self && !m.content.trim_start().starts_with('!') {
             continue;
         }
-        let own_chan = chan.lock().unwrap().clone();
+        // selectors gate everything, so any channel in the guild is listened to
+        // (the shared channel normally, a per-host fallback channel if one was
+        // created); empty ids fall back to our own channel
         let mchan = if m.chan.is_empty() {
-            own_chan.clone()
+            chan.lock().unwrap().clone()
         } else {
             m.chan.clone()
         };
-        if mchan != own_chan {
-            continue; // another channel
-        }
+
         let mut cmd = m.content.trim().to_string();
         if !cmd.starts_with('!') {
             continue; // strict grammar: plain chat does nothing
@@ -372,7 +372,7 @@ pub fn start(flags: Flags) {
             continue; // shared channel: every command needs a selector
         }
 
-        let reply_to = chan.lock().unwrap().clone();
+        let reply_to = mchan.clone();
         let allowed = is_self || {
             let s = st.lock().unwrap();
             let list = s.get("allow").unwrap_or_default();
