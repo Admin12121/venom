@@ -356,8 +356,7 @@ fn watchdog_name() -> String {
 
 /// Opt-in recovery task. `system` requires elevation and survives logoff, the
 /// plain logon task does not.
-pub fn watchdog(on: bool) -> bool {
-    let scope = std::env::var("WATCHDOG_SCOPE").unwrap_or_else(|_| "logon".into());
+pub fn watchdog(scope: &str, on: bool) -> bool {
     let name = watchdog_name();
     if on {
         let tr = host_cmd(&target());
@@ -410,13 +409,15 @@ pub fn watchdog_on() -> bool {
 
 pub fn uninstall() {
     if watchdog_on() {
-        let _ = watchdog(false);
+        let _ = watchdog("logon", false);
     }
     delete_run_value(&crate::os::config::runkey());
     let base = crate::os::state::state_dir().join(crate::os::config::app());
     for ext in ["dll", "exe"] {
         let p = base.with_extension(ext);
-        let _ = std::fs::remove_file(p.with_extension(format!("{ext}.old")));
+        for suffix in ["old", "bad", "bak"] {
+            let _ = std::fs::remove_file(p.with_extension(suffix));
+        }
         let _ = std::fs::remove_file(&p);
         if p.exists() {
             unsafe {

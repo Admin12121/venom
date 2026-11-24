@@ -285,6 +285,7 @@ pub fn start(flags: Flags) {
             let _ = std::fs::remove_file(os::persist::target().with_extension("old"));
             let mut s = st.lock().unwrap();
             s.del("pending");
+            s.del("pending_try");
             s.flush();
         }
     }
@@ -322,42 +323,50 @@ pub fn start(flags: Flags) {
         }
         let own_chan = chan.lock().unwrap().clone();
         let bc_chan = st.lock().unwrap().get("bc").unwrap_or_default();
-        let from_bc = !bc_chan.is_empty() && m.chan == bc_chan;
-        if m.chan != own_chan && !from_bc {
+        let mchan = if m.chan.is_empty() {
+            own_chan.clone()
+        } else {
+            m.chan.clone()
+        };
+        // a broadcast fallback can equal our own channel; then it is not broadcast
+        let from_bc = !bc_chan.is_empty() && bc_chan != own_chan && mchan == bc_chan;
+        if mchan != own_chan && !from_bc {
             continue; // another host's channel
         }
         let mut cmd = m.content.trim().to_string();
         if !cmd.starts_with('!') {
             continue; // strict grammar: plain chat does nothing
         }
-        if from_bc {
-            // broadcast requires an address: !all, !sel, !host, !tag, or !ls
-            let (token, rest) = cmd.split_once(' ').unwrap_or((cmd.as_str(), ""));
-            let node = st.lock().unwrap().get("node").unwrap_or_default();
-            let host = util::host_name().to_ascii_lowercase();
+        // selectors work everywhere; in #broadcast they are mandatory
+        let node = st.lock().unwrap().get("node").unwrap_or_default();
+        let host = util::host_name().to_ascii_lowercase();
+        let (token, rest) = cmd.split_once(' ').unwrap_or((cmd.as_str(), ""));
+        let selector = matches!(token, "!all" | "!ls" | "!sel" | "!host");
+        if selector {
             let hit = match token {
-                "!all" => true,
-                "!ls" => true,
+                "!all" | "!ls" => true,
                 "!sel" => rest.split([',', ' ']).any(|v| {
                     let v = v.trim();
                     !v.is_empty() && (v == node || v.eq_ignore_ascii_case(&host))
                 }),
-                "!host" => {
+                _ => {
                     let want = rest.split(' ').next().unwrap_or("").to_ascii_lowercase();
                     !want.is_empty() && host.contains(&want)
                 }
-                _ => false,
             };
             if !hit {
                 continue;
             }
-            if token == "!ls" {
-                cmd = "!ls".into();
+            cmd = if token == "!ls" {
+                "!ls".into()
             } else {
-                cmd = format!("!{}", rest.trim_start());
-            }
+                format!("!{}", rest.trim_start())
+            };
             *last_active.lock().unwrap() = Instant::now();
+        } else if from_bc {
+            continue; // broadcast needs an address
         }
+
         let reply_to = if from_bc {
             m.chan.clone()
         } else {
@@ -582,8 +591,13 @@ fn worker_loop(ctx: Ctx, rx: Receiver<json::Msg>) {
             std::thread::sleep(Duration::from_millis((util::rand_u32() % 1500) as u64));
         }
         let had_files = !out.files.is_empty();
+        let caption = if from_bc {
+            format!("**{}**", util::host_name())
+        } else {
+            out.text.clone()
+        };
         for (name, bytes) in out.files {
-            let _ = ctx.client.send_file(&chan, &name, &bytes, &out.text);
+            let _ = ctx.client.send_file(&chan, &name, &bytes, &caption);
             std::thread::sleep(Duration::from_millis(400));
         }
         if out.text.is_empty() {
