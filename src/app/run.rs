@@ -430,7 +430,7 @@ pub fn start(flags: Flags) {
                         &c,
                         &m.id,
                         &format!(
-                            "### Warning\n**{}**\n> denied — `!allow {}`",
+                            "**{}**\n> denied — `!allow {}`",
                             util::host_name(),
                             m.author
                         ),
@@ -450,8 +450,7 @@ pub fn start(flags: Flags) {
                     &c,
                     &m.id,
                     &format!(
-                        "### {}\n**{}**\n{}\n-# {}",
-                        if hit { "Success" } else { "Warning" },
+                        "**{}**\n{}\n-# {}",
                         util::host_name(),
                         if hit { "killed" } else { "nothing running" },
                         util::hhmm()
@@ -474,7 +473,7 @@ pub fn start(flags: Flags) {
                     &c,
                     &m.id,
                     &format!(
-                        "### Processing\n**{}**\nsleeping {secs}s\n-# {}",
+                        "**{}**\nsleeping {secs}s\n-# {}",
                         util::host_name(),
                         util::hhmm()
                     ),
@@ -633,9 +632,9 @@ fn worker_loop(ctx: Ctx, rx: Receiver<json::Msg>) {
         if chan.is_empty() {
             continue;
         }
-        // one shared channel: answer as a reply, host under a state heading
+        // one shared channel: host line, then the answer in one fence
         std::thread::sleep(Duration::from_millis((util::rand_u32() % 1500) as u64));
-        let head = format!("### {}\n**{}**", out.level.word(), util::host_name());
+        let head = format!("**{}**", util::host_name());
         let mut body = if out.text.is_empty() {
             String::new()
         } else if out.code {
@@ -648,9 +647,8 @@ fn worker_loop(ctx: Ctx, rx: Receiver<json::Msg>) {
         }
         let had_files = !out.files.is_empty();
         if body.is_empty() && !had_files {
-            body = "`ok`".into();
+            body = "ok".into();
         }
-        let sub = format!("-# {}", util::hhmm());
         let caption = if body.is_empty() {
             head.clone()
         } else {
@@ -660,37 +658,25 @@ fn worker_loop(ctx: Ctx, rx: Receiver<json::Msg>) {
             let _ = ctx.client.send_file(&chan, &name, &bytes, &caption);
             std::thread::sleep(Duration::from_millis(400));
         }
-        if let Some(embed) = &out.embed {
-            if ctx.client.send_embed(&chan, &m.id, &head, embed).is_none() {
-                // a rejected embed must not swallow the answer
-                let _ = ctx
-                    .client
-                    .send_reply(&chan, &m.id, &format!("{head}\n{body}\n{sub}"));
-            }
-            continue;
-        }
         // files with no text went out as attachments already
         if body.is_empty() {
             continue;
         }
-        let full = format!("{head}\n{body}\n{sub}");
+        let full = format!("{head}\n{body}\n-# {}", util::hhmm());
         if full.len() > 6000 {
-            let _ = ctx.client.send_file(
-                &chan,
-                "out.txt",
-                out.text.as_bytes(),
-                &format!("{head}\n{sub}"),
-            );
-        } else {
-            for (i, part) in chunk(&full, 1500).into_iter().enumerate() {
-                // only the head references the command; continuations stand alone
-                let _ = if i == 0 {
-                    ctx.client.send_reply(&chan, &m.id, &part)
-                } else {
-                    ctx.client.send_text(&chan, &part)
-                };
-                std::thread::sleep(Duration::from_millis(350));
-            }
+            let _ = ctx
+                .client
+                .send_file(&chan, "out.txt", out.text.as_bytes(), &head);
+            continue;
+        }
+        for (i, part) in chunk(&full, 1900).into_iter().enumerate() {
+            // only the head references the command; continuations stand alone
+            let _ = if i == 0 {
+                ctx.client.send_reply(&chan, &m.id, &part)
+            } else {
+                ctx.client.send_text(&chan, &part)
+            };
+            std::thread::sleep(Duration::from_millis(350));
         }
     }
 }

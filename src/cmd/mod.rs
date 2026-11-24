@@ -42,8 +42,6 @@ pub struct Out {
     pub code: bool,
     /// hint line, rendered as a quote
     pub hint: String,
-    /// prebuilt embed object (JSON) sent instead of text
-    pub embed: Option<String>,
     pub files: Vec<(String, Vec<u8>)>,
 }
 

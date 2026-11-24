@@ -132,30 +132,6 @@ impl Client {
         self.send_inner(chan, None, content)
     }
 
-    /// Send one prebuilt embed object (JSON) with a text header, as a reply.
-    pub fn send_embed(&self, chan: &str, to: &str, content: &str, embed: &str) -> Option<String> {
-        let body = if to.is_empty() {
-            format!("{{\"content\":{},\"embeds\":[{embed}]}}", esc(content))
-        } else {
-            format!(
-                "{{\"content\":{},\"embeds\":[{embed}],\
-                 \"message_reference\":{{\"message_id\":\"{to}\"}},\
-                 \"allowed_mentions\":{{\"replied_user\":false}}}}",
-                esc(content)
-            )
-        };
-        let r = self.call(
-            "POST",
-            &format!("/channels/{chan}/messages"),
-            Some((body.as_bytes(), "application/json")),
-            65536,
-        )?;
-        if r.status != 200 {
-            return None;
-        }
-        json::str_field(&String::from_utf8_lossy(&r.body), "id")
-    }
-
     /// Answer a specific message: Discord threads the reply under it, so a
     /// delayed fleet answer still reads next to the command that caused it.
     pub fn send_reply(&self, chan: &str, to: &str, content: &str) -> Option<String> {
