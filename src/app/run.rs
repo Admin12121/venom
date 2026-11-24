@@ -382,14 +382,20 @@ pub fn start(flags: Flags) {
                 true
             }
             "!sel" | "!host" => {
+                // accept <node>, `node`, "node" — brackets are typing habits
+                let clean = |v: &str| {
+                    v.trim()
+                        .trim_matches(|c| matches!(c, '<' | '>' | '`' | '"' | '\''))
+                        .to_string()
+                };
                 let (arg, rest) = after.split_once(' ').unwrap_or((after, ""));
                 let hit = if token == "!sel" {
                     arg.split([',', ' ']).any(|v| {
-                        let v = v.trim();
+                        let v = clean(v);
                         !v.is_empty() && (v == node || v.eq_ignore_ascii_case(&host))
                     })
                 } else {
-                    let want = arg.trim().to_ascii_lowercase();
+                    let want = clean(arg).to_ascii_lowercase();
                     !want.is_empty() && host.contains(&want)
                 };
                 if hit {

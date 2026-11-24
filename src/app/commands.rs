@@ -104,10 +104,11 @@ pub fn handle(ctx: &Ctx, cmd: &str, files: &[String], msg_id: &str) -> cmd::Out 
                     },
                 ),
             ];
-            out.text = format!(
-                "{:<6}{} | {:<6}{} | {:<6}{}",
-                rows[0].0, rows[0].1, rows[1].0, rows[1].1, rows[2].0, rows[2].1
-            );
+            out.text = rows
+                .iter()
+                .map(|(k, v)| format!("{k:<6}{v}"))
+                .collect::<Vec<_>>()
+                .join("\n");
             out.code = true;
         }
         "help" => {
