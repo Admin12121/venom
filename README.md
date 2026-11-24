@@ -54,9 +54,8 @@ value becomes `rundll32.exe "<dll>",Start`, so the process image is signed
 System32 `rundll32.exe` and the unsigned part is only a loaded module
 (T1218.011). Without a sibling DLL the exe installs itself instead.
 
-The agent is quiet: one line on the very first install (host, version, node,
-mode, so you can tell a host came up), then silent — no beacons, no quiesce
-notice. A crash is recorded and surfaces in `!status` instead of being posted.
+The agent is quiet by default: no startup beacon, no quiesce notice. A crash is
+recorded and surfaces in `!status` instead of being posted.
 
 `install()` puts a hidden copy at `%LOCALAPPDATA%\NovaSync Labs\NovaSync\NovaSync.exe`,
 gives it the timestamps of a signed system image (T1070.006), and sets exactly
