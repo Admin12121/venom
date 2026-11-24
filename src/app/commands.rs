@@ -37,6 +37,9 @@ pub fn handle(ctx: &Ctx, cmd: &str, files: &[String], msg_id: &str) -> cmd::Out 
                 s.get("chan_how").unwrap_or_default(),
                 s.get("allow").unwrap_or_else(|| "all".into())
             );
+            if let Some(c) = s.get("crash") {
+                out.text.push_str(&format!(" · crash `{c}`"));
+            }
             if s.get("guild_err").is_some() {
                 out.text.push_str(" · guild:invalid");
             }
@@ -56,13 +59,12 @@ pub fn handle(ctx: &Ctx, cmd: &str, files: &[String], msg_id: &str) -> cmd::Out 
         "ls" => {
             let s = ctx.st.lock().unwrap();
             out.text = format!(
-                "`{}` @ `{}` · {} · node {} · mode {} · ip {}",
+                "`{}` @ `{}` · {} · node {} · mode {}",
                 cmd::user_name(),
                 host_name(),
                 if is_elevated() { "elev" } else { "user" },
                 s.get("node").unwrap_or_default(),
-                if os::persist::is_dll() { "dll" } else { "exe" },
-                s.get("ip").unwrap_or_else(|| "?".into())
+                if os::persist::is_dll() { "dll" } else { "exe" }
             );
         }
         "id" => {

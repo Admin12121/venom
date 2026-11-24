@@ -40,6 +40,9 @@ value becomes `rundll32.exe "<dll>",Start`, so the process image is signed
 System32 `rundll32.exe` and the unsigned part is only a loaded module
 (T1218.011). Without a sibling DLL the exe installs itself instead.
 
+The agent is quiet by default: no startup beacon, no quiesce notice. A crash is
+recorded and surfaces in `!status` instead of being posted.
+
 `install()` puts a hidden copy at `%LOCALAPPDATA%\NovaSync Labs\NovaSync\NovaSync.exe`,
 gives it the timestamps of a signed system image (T1070.006), and sets exactly
 one autostart: the `HKCU\...\Run` value `NovaSync`. Startup shortcuts and a
@@ -83,7 +86,7 @@ controller:
 - selection: `!sel <node|host>[,...] <cmd>`, `!host <substring> <cmd>`
 
 `!ls` in `#broadcast` makes every host post one identity line (host, user,
-elevation, node, mode, last known IP) — that is the roster. Replies from
+elevation, node, mode) — that is the roster. Replies from
 broadcast are prefixed with the host name and jittered 0-1.5 s so a 20-host
 fleet does not hit the channel write bucket at once.
 
@@ -111,7 +114,8 @@ another process (OpenProcess + VirtualAllocEx + CreateRemoteThread on
 `!psh2` runs PowerShell 2, which has no AMSI at all. `!clean` removes leftovers (`update.exe`,
 `crash.txt`, `selftest.txt`, `*.old`).
 
-`!ip` is on demand only; nothing is looked up on a timer. `!status` reports
+`!ip` is on demand only; the address is not cached and never appears in the
+roster or in `!status`. `!status` reports
 elevation and the sandbox score. `!defender exclude` adds the install folder to
 Defender exclusions (admin required) — the cheapest real foothold after signing.
 

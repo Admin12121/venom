@@ -10,7 +10,7 @@ use crate::os;
 
 use super::commands::handle;
 use super::util::{self, chan_name, chunk, dbg, jitter, local_hour, now, wake_at};
-use super::{Flags, VERSION};
+use super::Flags;
 
 pub struct Ctx {
     pub client: Arc<net::discord::Client>,
@@ -103,8 +103,12 @@ pub fn start(flags: Flags) {
             s.flush();
         }
     }
-    let crash = std::fs::read_to_string(os::state::state_dir().join("crash.txt")).ok();
-    let _ = std::fs::remove_file(os::state::state_dir().join("crash.txt"));
+    if let Ok(c) = std::fs::read_to_string(os::state::state_dir().join("crash.txt")) {
+        let mut s = st.lock().unwrap();
+        s.set("crash", c.trim());
+        s.flush();
+        let _ = std::fs::remove_file(os::state::state_dir().join("crash.txt"));
+    }
 
     // honest persistence status for !status
     {
@@ -243,10 +247,8 @@ pub fn start(flags: Flags) {
         id
     };
 
-    // minimal check-in: host + version only
+    // quiet startup: no beacon, only pending-update bookkeeping
     {
-        let c = chan.lock().unwrap().clone();
-        let _ = client.send_text(&c, &format!("**{}** online v{VERSION}", util::host_name()));
         // a previous update is only trusted after a successful check-in
         let pending = st.lock().unwrap().get("pending").unwrap_or_default();
         if pending == "1" {
@@ -282,7 +284,7 @@ pub fn start(flags: Flags) {
     }
 
     // dispatcher: keep it fast so !kill is processed while a command runs
-    let mut announced = false;
+
     for m in nrx {
         let own_id = own.lock().unwrap().clone();
         if !own_id.is_empty() && m.author == own_id {
@@ -396,13 +398,6 @@ pub fn start(flags: Flags) {
                 }
             }
         }
-        if !announced {
-            if let Some(c) = &crash {
-                let ch = chan.lock().unwrap().clone();
-                let _ = client.send_text(&ch, &format!("recovered: `{c}`"));
-            }
-            announced = true;
-        }
     }
 }
 
@@ -449,10 +444,6 @@ fn net_loop(
                 .unwrap_or(false);
             if sleeping || ((1..7).contains(&local_hour()) && idle) {
                 let until = wake_at(7);
-                let c = chan.lock().unwrap().clone();
-                if !c.is_empty() && !sleeping {
-                    let _ = client.send_text(&c, "zzz");
-                }
                 let wait = if sleeping {
                     300
                 } else {
