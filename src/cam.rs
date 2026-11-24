@@ -1,8 +1,10 @@
-#![cfg(target_os = "windows")]
 
+#[cfg(windows)]
 use std::{ptr, path::Path};
+#[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
 
+#[cfg(windows)]
 use windows::{
     core::{GUID, PCWSTR, Result},
     Win32::{
@@ -12,6 +14,7 @@ use windows::{
     },
 };
 
+#[cfg(windows)]
 fn png_clsid() -> GUID {
     GUID::from_values(
         0x557CF406,
@@ -21,8 +24,10 @@ fn png_clsid() -> GUID {
     )
 }
 
+#[cfg(windows)]
 const PIXEL_FORMAT_32BPP_ARGB: u32 = 0x26200A;
 
+#[cfg(windows)]
 fn nv12_to_rgb(nv12_data: &[u8], width: u32, height: u32) -> Vec<u8> {
     let mut rgb = vec![0u8; (width * height * 4) as usize];
     let y_plane_size = (width * height) as usize;
@@ -66,6 +71,7 @@ fn nv12_to_rgb(nv12_data: &[u8], width: u32, height: u32) -> Vec<u8> {
     rgb
 }
 
+#[cfg(windows)]
 fn yuy2_to_rgb(yuy2_data: &[u8], width: u32, height: u32) -> Vec<u8> {
     let mut rgb = vec![0u8; (width * height * 4) as usize];
 
@@ -110,6 +116,7 @@ fn yuy2_to_rgb(yuy2_data: &[u8], width: u32, height: u32) -> Vec<u8> {
     rgb
 }
 
+#[cfg(windows)]
 pub fn capture_camera(path: &Path) -> Result<bool> {
     unsafe {
         let mut token = 0;
@@ -313,4 +320,9 @@ pub fn capture_camera(path: &Path) -> Result<bool> {
 
         windows::core::Result::Ok(save_status == Status(0))
     }
+}
+
+#[cfg(not(windows))]
+pub fn capture_camera(_path: &std::path::Path) -> windows::core::Result<bool> {
+    Ok(false)
 }
