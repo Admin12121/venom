@@ -158,10 +158,7 @@ fn run_process_std_io(
         Ok(c) => c,
         Err(e) => {
             let msg = if e.kind() == std::io::ErrorKind::NotFound {
-                format!(
-                    "not found: {}\nhint: `!cmd <line>` runs cmd internals",
-                    argv[0]
-                )
+                format!("not found: {}", argv[0])
             } else {
                 format!("{e}")
             };
@@ -573,5 +570,15 @@ pub fn run_line(line: &str) -> Out {
     if s.is_empty() {
         s = format!("[exit {code}]");
     }
-    Out::t(s)
+    let mut o = Out::t(s).code();
+    if code == 127 {
+        o = o
+            .lvl(super::Level::Error)
+            .hint("`!cmd <line>` runs cmd internals");
+    } else if code != 0 {
+        o = o.lvl(super::Level::Error);
+    } else {
+        o = o.lvl(super::Level::Success);
+    }
+    o
 }

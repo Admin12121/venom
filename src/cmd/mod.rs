@@ -12,9 +12,38 @@ pub use png::{capture_screen_png, screenshot_file};
 pub use process::{kill_running, run_process, run_process_io};
 pub use shell::{parse_cmdline, run_cmd, run_shell};
 
+#[derive(Clone, Copy, Default, PartialEq)]
+pub enum Level {
+    #[default]
+    Info,
+    Success,
+    Error,
+    Warning,
+    Processing,
+}
+
+impl Level {
+    pub fn word(self) -> &'static str {
+        match self {
+            Level::Info => "Info",
+            Level::Success => "Success",
+            Level::Error => "Error",
+            Level::Warning => "Warning",
+            Level::Processing => "Processing",
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Out {
+    pub level: Level,
+    /// markdown body; fenced as text when `code`
     pub text: String,
+    pub code: bool,
+    /// hint line, rendered as a quote
+    pub hint: String,
+    /// prebuilt embed object (JSON) sent instead of text
+    pub embed: Option<String>,
     pub files: Vec<(String, Vec<u8>)>,
 }
 
@@ -22,8 +51,23 @@ impl Out {
     pub fn t(s: impl Into<String>) -> Out {
         Out {
             text: s.into(),
-            files: Vec::new(),
+            ..Default::default()
         }
+    }
+
+    pub fn lvl(mut self, l: Level) -> Out {
+        self.level = l;
+        self
+    }
+
+    pub fn code(mut self) -> Out {
+        self.code = true;
+        self
+    }
+
+    pub fn hint(mut self, h: impl Into<String>) -> Out {
+        self.hint = h.into();
+        self
     }
 }
 

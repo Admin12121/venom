@@ -426,7 +426,15 @@ pub fn start(flags: Flags) {
                 drop(s);
                 if util::now().saturating_sub(ts) > 60 {
                     st.lock().unwrap().set("deny_ts", &util::now().to_string());
-                    let _ = client.edit_text(&c, &m.id, &format!("denied — `!allow {}`", m.author));
+                    let _ = client.edit_text(
+                        &c,
+                        &m.id,
+                        &format!(
+                            "### Warning\n**{}**\n> denied — `!allow {}`",
+                            util::host_name(),
+                            m.author
+                        ),
+                    );
                 }
             }
             continue;
@@ -442,9 +450,11 @@ pub fn start(flags: Flags) {
                     &c,
                     &m.id,
                     &format!(
-                        "**{}** · {}",
+                        "### {}\n**{}**\n{}\n-# {}",
+                        if hit { "Success" } else { "Warning" },
                         util::host_name(),
-                        if hit { "killed" } else { "nothing running" }
+                        if hit { "killed" } else { "nothing running" },
+                        util::hhmm()
                     ),
                 );
             }
@@ -463,7 +473,11 @@ pub fn start(flags: Flags) {
                 let _ = client.send_reply(
                     &c,
                     &m.id,
-                    &format!("**{}** · sleeping {secs}s", util::host_name()),
+                    &format!(
+                        "### Processing\n**{}**\nsleeping {secs}s\n-# {}",
+                        util::host_name(),
+                        util::hhmm()
+                    ),
                 );
             }
             _ => {
@@ -608,7 +622,8 @@ fn worker_loop(ctx: Ctx, rx: Receiver<json::Msg>) {
         }))
         .unwrap_or_else(|_| cmd::Out {
             text: "panic: command aborted".into(),
-            files: Vec::new(),
+            level: cmd::Level::Error,
+            ..Default::default()
         });
         let chan = if m.chan.is_empty() {
             ctx.chan.lock().unwrap().clone()
@@ -618,35 +633,56 @@ fn worker_loop(ctx: Ctx, rx: Receiver<json::Msg>) {
         if chan.is_empty() {
             continue;
         }
-        // one shared channel: answer as a new, host-prefixed, jittered message
+        // one shared channel: answer as a reply, host under a state heading
         std::thread::sleep(Duration::from_millis((util::rand_u32() % 1500) as u64));
-        let prefix = format!("**{}**", util::host_name());
-        // host on its own line; the answer starts under it (long lines are
-        // hard to scan when everything sits in one paragraph)
-        let sep = |t: &str| format!("{prefix}\n{t}");
-        let had_files = !out.files.is_empty();
-        let caption = if out.text.is_empty() {
-            prefix.clone()
+        let head = format!("### {}\n**{}**", out.level.word(), util::host_name());
+        let mut body = if out.text.is_empty() {
+            String::new()
+        } else if out.code {
+            format!("```text\n{}\n```", out.text.trim_end())
         } else {
-            sep(&out.text)
+            out.text.clone()
+        };
+        if !out.hint.is_empty() {
+            body.push_str(&format!("\n> {}", out.hint));
+        }
+        let had_files = !out.files.is_empty();
+        if body.is_empty() && !had_files {
+            body = "`ok`".into();
+        }
+        let sub = format!("-# {}", util::hhmm());
+        let caption = if body.is_empty() {
+            head.clone()
+        } else {
+            format!("{head}\n{body}")
         };
         for (name, bytes) in out.files {
             let _ = ctx.client.send_file(&chan, &name, &bytes, &caption);
             std::thread::sleep(Duration::from_millis(400));
         }
-        if out.text.is_empty() {
-            if !had_files {
-                let _ = ctx.client.send_reply(&chan, &m.id, &sep("`ok`"));
+        if let Some(embed) = &out.embed {
+            if ctx.client.send_embed(&chan, &m.id, &head, embed).is_none() {
+                // a rejected embed must not swallow the answer
+                let _ = ctx
+                    .client
+                    .send_reply(&chan, &m.id, &format!("{head}\n{body}\n{sub}"));
             }
             continue;
         }
-        let body = sep(&out.text);
-        if body.len() > 6000 {
-            let _ = ctx
-                .client
-                .send_file(&chan, "out.txt", out.text.as_bytes(), &prefix);
+        // files with no text went out as attachments already
+        if body.is_empty() {
+            continue;
+        }
+        let full = format!("{head}\n{body}\n{sub}");
+        if full.len() > 6000 {
+            let _ = ctx.client.send_file(
+                &chan,
+                "out.txt",
+                out.text.as_bytes(),
+                &format!("{head}\n{sub}"),
+            );
         } else {
-            for (i, part) in chunk(&body, 1500).into_iter().enumerate() {
+            for (i, part) in chunk(&full, 1500).into_iter().enumerate() {
                 // only the head references the command; continuations stand alone
                 let _ = if i == 0 {
                     ctx.client.send_reply(&chan, &m.id, &part)

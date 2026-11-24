@@ -18,10 +18,11 @@ pub fn encode_png_rgba(rgba: &[u8], w: u32, h: u32) -> Option<Vec<u8>> {
 pub fn screenshot_file() -> Out {
     match capture_screen_png() {
         Some(b) => Out {
-            text: String::new(),
             files: vec![("screen.png".into(), b)],
+            level: super::Level::Success,
+            ..Default::default()
         },
-        None => Out::t("screenshot failed"),
+        None => Out::t("screenshot failed").lvl(super::Level::Error),
     }
 }
 

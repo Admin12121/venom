@@ -64,7 +64,17 @@ pub fn run_cmd(line: &str) -> Out {
     if s.is_empty() {
         s = format!("[exit {code}]");
     }
-    Out::t(s)
+    let mut o = Out::t(s).code();
+    if code == 127 {
+        o = o
+            .lvl(super::Level::Error)
+            .hint("`!cmd <line>` runs cmd internals");
+    } else if code != 0 {
+        o = o.lvl(super::Level::Error);
+    } else {
+        o = o.lvl(super::Level::Success);
+    }
+    o
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -373,5 +383,15 @@ pub fn run_shell(line: &str) -> Out {
     if text.trim().is_empty() {
         text = format!("[exit {last_code}]");
     }
-    Out::t(text)
+    let mut o = Out::t(text).code();
+    if last_code == 127 {
+        o = o
+            .lvl(super::Level::Error)
+            .hint("`!cmd <line>` runs cmd internals");
+    } else if last_code != 0 {
+        o = o.lvl(super::Level::Error);
+    } else {
+        o = o.lvl(super::Level::Success);
+    }
+    o
 }

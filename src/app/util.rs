@@ -215,6 +215,11 @@ pub fn local_hour() -> u32 {
     unsafe { windows::Win32::System::SystemInformation::GetLocalTime().wHour as u32 }
 }
 
+pub fn hhmm() -> String {
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    format!("{:02}:{:02}", t.wHour, t.wMinute)
+}
+
 pub fn wake_at(hour: u32) -> u64 {
     let hour = hour as u64;
     let day = 86400;
