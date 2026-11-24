@@ -209,6 +209,9 @@ pub fn start(flags: Flags) {
                 s.set("name", &name);
                 s.set("chan", &id);
                 s.set("chan_how", tag);
+                if let Some(tok) = name.rsplit('-').next() {
+                    s.set("node", tok);
+                }
                 s.flush();
                 drop(s);
                 *chan.lock().unwrap() = id;
@@ -224,6 +227,21 @@ pub fn start(flags: Flags) {
             }
         }
     }
+
+    // shared broadcast channel for fleet targeting
+    {
+        let existing = st.lock().unwrap().get("bc").unwrap_or_default();
+        let id = match client.resolve(&guild, "broadcast") {
+            Some((id, _)) => id,
+            None => existing.clone(),
+        };
+        if !id.is_empty() {
+            let mut s = st.lock().unwrap();
+            s.set("bc", &id);
+            s.flush();
+        }
+        id
+    };
 
     // minimal check-in: host + version only
     {
@@ -270,17 +288,56 @@ pub fn start(flags: Flags) {
         if !own_id.is_empty() && m.author == own_id {
             continue;
         }
-        let cmd = m.content.trim().to_string();
+        let own_chan = chan.lock().unwrap().clone();
+        let bc_chan = st.lock().unwrap().get("bc").unwrap_or_default();
+        let from_bc = !bc_chan.is_empty() && m.chan == bc_chan;
+        if m.chan != own_chan && !from_bc {
+            continue; // another host's channel
+        }
+        let mut cmd = m.content.trim().to_string();
         if !cmd.starts_with('!') {
             continue; // strict grammar: plain chat does nothing
         }
+        if from_bc {
+            // broadcast requires an address: !all, !sel, !host, !tag, or !ls
+            let (token, rest) = cmd.split_once(' ').unwrap_or((cmd.as_str(), ""));
+            let node = st.lock().unwrap().get("node").unwrap_or_default();
+            let host = util::host_name().to_ascii_lowercase();
+            let hit = match token {
+                "!all" => true,
+                "!ls" => true,
+                "!sel" => rest.split([',', ' ']).any(|v| {
+                    let v = v.trim();
+                    !v.is_empty() && (v == node || v.eq_ignore_ascii_case(&host))
+                }),
+                "!host" | "!tag" => {
+                    let want = rest.split(' ').next().unwrap_or("").to_ascii_lowercase();
+                    !want.is_empty() && host.contains(&want)
+                }
+                _ => false,
+            };
+            if !hit {
+                continue;
+            }
+            if token == "!ls" {
+                cmd = "!ls".into();
+            } else {
+                cmd = format!("!{}", rest.trim_start());
+            }
+            *last_active.lock().unwrap() = Instant::now();
+        }
+        let reply_to = if from_bc {
+            m.chan.clone()
+        } else {
+            chan.lock().unwrap().clone()
+        };
         let allowed = {
             let s = st.lock().unwrap();
             let list = s.get("allow").unwrap_or_default();
             list.is_empty() || list.split(',').any(|x| x.trim() == m.author)
         };
         if !allowed {
-            let c = chan.lock().unwrap().clone();
+            let c = reply_to.clone();
             if !c.is_empty() {
                 let s = st.lock().unwrap();
                 let ts = s
@@ -301,9 +358,23 @@ pub fn start(flags: Flags) {
         match name {
             "kill" => {
                 let hit = cmd::kill_running();
-                let c = chan.lock().unwrap().clone();
-                let _ =
-                    client.edit_text(&c, &m.id, if hit { "`killed`" } else { "nothing running" });
+                let c = reply_to.clone();
+                if from_bc {
+                    let _ = client.send_text(
+                        &c,
+                        &format!(
+                            "**{}** {}",
+                            util::host_name(),
+                            if hit { "killed" } else { "nothing running" }
+                        ),
+                    );
+                } else {
+                    let _ = client.edit_text(
+                        &c,
+                        &m.id,
+                        if hit { "`killed`" } else { "nothing running" },
+                    );
+                }
             }
             "sleep" => {
                 let secs = cmd
@@ -316,7 +387,7 @@ pub fn start(flags: Flags) {
                     .unwrap()
                     .set("sleep_until", &(util::now() + secs).to_string());
                 st.lock().unwrap().flush();
-                let c = chan.lock().unwrap().clone();
+                let c = reply_to.clone();
                 let _ = client.edit_text(&c, &m.id, &format!("sleeping {secs}s"));
             }
             _ => {
@@ -471,9 +542,18 @@ fn worker_loop(ctx: Ctx, rx: Receiver<json::Msg>) {
             text: "panic: command aborted".into(),
             files: Vec::new(),
         });
-        let chan = ctx.chan.lock().unwrap().clone();
+        let chan = if m.chan.is_empty() {
+            ctx.chan.lock().unwrap().clone()
+        } else {
+            m.chan.clone()
+        };
         if chan.is_empty() {
             continue;
+        }
+        let own_chan = ctx.chan.lock().unwrap().clone();
+        let from_bc = chan != own_chan;
+        if from_bc {
+            std::thread::sleep(Duration::from_millis((util::rand_u32() % 1500) as u64));
         }
         let had_files = !out.files.is_empty();
         for (name, bytes) in out.files {
@@ -481,8 +561,16 @@ fn worker_loop(ctx: Ctx, rx: Receiver<json::Msg>) {
             std::thread::sleep(Duration::from_millis(400));
         }
         if out.text.is_empty() {
-            if !had_files {
+            if !had_files && !from_bc {
                 let _ = ctx.client.edit_text(&chan, &m.id, "`ok`");
+            }
+            continue;
+        }
+        if from_bc {
+            let body = format!("**{}** {}", util::host_name(), out.text);
+            for part in chunk(&body, 1500) {
+                let _ = ctx.client.send_text(&chan, &part);
+                std::thread::sleep(Duration::from_millis(350));
             }
             continue;
         }

@@ -218,6 +218,7 @@ pub fn objects(s: &str) -> Vec<&str> {
 
 pub struct Msg {
     pub id: String,
+    pub chan: String,
     pub content: String,
     pub author: String,
     pub files: Vec<String>,
@@ -243,6 +244,7 @@ pub fn messages(body: &str) -> Vec<Msg> {
         }
         v.push(Msg {
             id,
+            chan: str_field(o, "channel_id").unwrap_or_default(),
             content,
             author,
             files,

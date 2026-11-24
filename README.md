@@ -72,6 +72,21 @@ closed and reopened after 07:00 if no command arrived for 20 minutes. After
 three failed connects the agent falls back to a 15-minute REST poll for 30
 minutes, then tries the gateway again.
 
+## Fleet model
+
+Each host owns a channel under `agents/` and only listens to that channel plus
+one shared `#broadcast` channel. That gives three addressing modes without any
+controller:
+
+- one host: type in its channel
+- all: `!all <cmd>` in `#broadcast`
+- selection: `!sel <node|host>[,...] <cmd>`, `!host <substring> <cmd>`
+
+`!ls` in `#broadcast` makes every host post one identity line (host, user,
+elevation, node, mode, last known IP) — that is the roster. Replies from
+broadcast are prefixed with the host name and jittered 0-1.5 s so a 20-host
+fleet does not hit the channel write bucket at once.
+
 ## Commands
 
 Strict grammar: only `!` messages are commands; plain chat does nothing.
