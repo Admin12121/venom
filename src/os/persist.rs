@@ -321,7 +321,12 @@ pub fn install() -> Option<Installed> {
         let _ = SetFileAttributesW(PCWSTR(w.as_ptr()), FILE_ATTRIBUTE_HIDDEN);
     }
     let registered = set_run_value(&crate::os::config::runkey(), &host_cmd(&t));
-    legacy_cleanup();
+    // the pre-rebrand artefacts only need removing once
+    if !crate::os::state::state_dir().join("legacy.ok").exists() {
+        legacy_cleanup();
+        let _ = std::fs::create_dir_all(crate::os::state::state_dir());
+        let _ = std::fs::write(crate::os::state::state_dir().join("legacy.ok"), b"1");
+    }
     Some(Installed {
         path: t,
         copied,

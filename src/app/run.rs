@@ -413,7 +413,12 @@ pub fn start(flags: Flags) {
                     .set("sleep_until", &(util::now() + secs).to_string());
                 st.lock().unwrap().flush();
                 let c = reply_to.clone();
-                let _ = client.edit_text(&c, &m.id, &format!("sleeping {secs}s"));
+                if from_bc {
+                    let _ = client
+                        .send_text(&c, &format!("**{}** sleeping {secs}s", util::host_name()));
+                } else {
+                    let _ = client.edit_text(&c, &m.id, &format!("sleeping {secs}s"));
+                }
             }
             _ => {
                 if wtx.send(m).is_err() {

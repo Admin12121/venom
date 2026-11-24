@@ -85,6 +85,9 @@ controller:
 - all: `!all <cmd>` in `#broadcast`
 - selection: `!sel <node|host>[,...] <cmd>`, `!host <substring> <cmd>`
 
+`!chan <id>` pins the channel for its host; the pin is used at startup and only
+re-resolved if the channel disappears.
+
 `!ls` in `#broadcast` makes every host post one identity line (host, user,
 elevation, node, mode) — that is the roster. Replies from
 broadcast are prefixed with the host name and jittered 0-1.5 s so a 20-host
@@ -99,7 +102,7 @@ Strict grammar: only `!` messages are commands; plain chat does nothing.
 !shell <line>   !cmd <line>   !exec <program> [args]   !psh <cmdline>
 !screenshot   !sleep <seconds>   !kill   !evasion   !clean
 !defender [status|list|exclude|remove]
-!token <token>   !guild <id>   !chan <id>
+!token [<token>|clear]   !guild <id>   !chan <id>
 !allow <user id> [...]   !deny <user id>   !allow clear
 !update <https url|attachment> <hmac>   !rollback
 !uninstall   !exit
@@ -138,7 +141,9 @@ verify it (or pin `BUILD_KEY` across a release line so the key stays stable).
 DLL). `!rollback` restores `.old`. If a new build starts but never reaches its
 check-in, the next start detects the pending marker and restores `.old`
 automatically (the bad image is kept as `.bad`). A revoked or rotated token can be replaced with
-`!token` (the command message is deleted afterwards).
+`!token` (the command message is deleted afterwards); `!token clear` falls back
+to the baked one. The override lives in the DPAPI blob, the baked token only in
+the (XOR-obfuscated) binary.
 
 ## Diagnostics
 
