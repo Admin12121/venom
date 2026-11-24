@@ -164,7 +164,9 @@ pub fn obj_field<'a>(obj: &'a str, key: &str) -> Option<&'a str> {
             b'}' => {
                 d -= 1;
                 if d == 0 {
-                    return Some(&obj[vs + 1..i]);
+                    // keep the braces: consumers pass this to parsers that
+                    // expect a complete object (and nested obj_field calls)
+                    return Some(&obj[vs..=i]);
                 }
             }
             _ => {}
