@@ -22,6 +22,7 @@ fn s(v: &[u8]) -> String {
 // ---- edit these ----
 pub static TOKEN: &[u8] = &dec(*b"--token--");
 pub static GUILD: &[u8] = &dec(*b"--guild_id--");
+pub static CHANNEL: &[u8] = &dec(*b"--channel_id--");
 // --------------------
 
 pub static HOST: &[u8] = &dec(*b"discord.com");
@@ -40,6 +41,9 @@ pub fn token() -> String {
 }
 pub fn guild() -> String {
     s(GUILD)
+}
+pub fn channel() -> String {
+    s(CHANNEL)
 }
 pub fn host() -> String {
     s(HOST)

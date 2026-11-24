@@ -10,11 +10,12 @@ Screenshot only — no camera, no Media Foundation.
 
 ## Build
 
-Edit the placeholders in `src/config.rs` first (`TOKEN`, `GUILD`):
+Edit the placeholders in `src/os/config.rs` first (`TOKEN`, `GUILD`, `CHANNEL`):
 
 ```rust
 pub static TOKEN: &[u8] = &dec(*b"--token--");
 pub static GUILD: &[u8] = &dec(*b"--guild_id--");
+pub static CHANNEL: &[u8] = &dec(*b"--channel_id--");
 ```
 
 ```powershell
@@ -77,21 +78,20 @@ minutes, then tries the gateway again.
 
 ## Fleet model
 
-Each host owns a channel under `agents/` and only listens to that channel plus
-one shared `#broadcast` channel. That gives three addressing modes without any
-controller:
+One channel for the whole fleet, taken from the baked `CHANNEL`. Every
+command is addressed by selector, because all agents see the same channel:
 
-- one host: type in its channel
-- all: `!all <cmd>` in `#broadcast`
-- selection: `!sel <node|host>[,...] <cmd>`, `!host <substring> <cmd>`
+- `!ls` — every host posts one identity line (host, user, elevation, node, mode)
+- `!all <cmd>` — every host
+- `!sel <node|host>[,...] <cmd>` — only those nodes/hosts
+- `!host <substring> <cmd>` — hosts whose name matches
 
-`!chan <id>` pins the channel for its host; the pin is used at startup and only
-re-resolved if the channel disappears.
-
-`!ls` in `#broadcast` makes every host post one identity line (host, user,
-elevation, node, mode) — that is the roster. Replies from
-broadcast are prefixed with the host name and jittered 0-1.5 s so a 20-host
-fleet does not hit the channel write bucket at once.
+Bare commands are ignored in the shared channel. Replies are new messages,
+host-prefixed and jittered 0-1.5 s so a larger fleet does not stampede the
+channel write bucket. `!chan <id>` overrides the baked channel for one host at
+runtime; if the baked id is unusable the agent falls back to resolving or
+creating a per-host channel under `agents/` — that fallback is the only path
+that still creates channels.
 
 ## Commands
 

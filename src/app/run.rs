@@ -188,30 +188,47 @@ pub fn start(flags: Flags) {
         }
     }
 
-    // channel binding before any transport starts
+    // channel binding: manual override, then the baked id, then resolve/create.
+    // One channel serves the whole fleet; addressing is done by selector.
     let mut guild = st
         .lock()
         .unwrap()
         .get("guild")
         .unwrap_or_else(os::config::guild);
-    let name = st.lock().unwrap().get("name").unwrap_or_else(chan_name);
+    let mut name = st.lock().unwrap().get("name").unwrap_or_else(chan_name);
+    if st.lock().unwrap().get("node").is_none() {
+        if let Some(tok) = name.rsplit('-').next().map(|t| t.to_string()) {
+            st.lock().unwrap().set("node", &tok);
+        }
+    }
     let mut have = String::new();
-    let pinned = st.lock().unwrap().get("chan").unwrap_or_default();
-    if !pinned.is_empty() {
-        if let Some(r) = client.call("GET", &format!("/channels/{pinned}"), None, 65536) {
+    let mut how = "";
+    let manual = {
+        let s = st.lock().unwrap();
+        if s.get("chan_how").as_deref() == Some("manual") {
+            s.get("chan")
+        } else {
+            None
+        }
+    };
+    let cand = manual.clone().unwrap_or_else(os::config::channel);
+    if !cand.is_empty() && cand.chars().all(|c| c.is_ascii_digit()) {
+        if let Some(r) = client.call("GET", &format!("/channels/{cand}"), None, 65536) {
             if r.status == 200 {
-                have = pinned;
+                have = cand;
+                how = if manual.is_some() { "manual" } else { "baked" };
             }
         }
-        if have.is_empty() {
+    }
+    if have.is_empty() {
+        if manual.is_some() {
             st.lock().unwrap().del("chan");
-            util::dbg("pinned channel gone, resolving");
         }
+        util::dbg("channel unusable, falling back");
     }
     while have.is_empty() {
         let numeric = !guild.is_empty() && guild.chars().all(|c| c.is_ascii_digit());
         if !numeric {
-            // a placeholder or stale value: ask the API for the bot's guilds
             if let Some(r) = client.call("GET", "/users/@me/guilds", None, 256 * 1024) {
                 let body = String::from_utf8_lossy(&r.body).into_owned();
                 if let Some(o) = json::objects(&body).first() {
@@ -233,22 +250,17 @@ pub fn start(flags: Flags) {
                 continue;
             }
         }
+        name = st.lock().unwrap().get("name").unwrap_or_else(chan_name);
         match client.resolve(&guild, &name) {
-            Some((id, how)) => {
-                let tag = match how {
+            Some((id, kind)) => {
+                how = match kind {
                     net::discord::How::Named => "named",
                     net::discord::How::Created => "created",
                     net::discord::How::Fallback => "fallback",
                 };
-                let mut s = st.lock().unwrap();
-                s.set("name", &name);
-                s.set("chan", &id);
-                s.set("chan_how", tag);
-                if let Some(tok) = name.rsplit('-').next() {
-                    s.set("node", tok);
+                if let Some(tok) = name.rsplit('-').next().map(|t| t.to_string()) {
+                    st.lock().unwrap().set("node", &tok);
                 }
-                s.flush();
-                drop(s);
                 have = id;
             }
             None => {
@@ -261,21 +273,14 @@ pub fn start(flags: Flags) {
             }
         }
     }
-
-    // shared broadcast channel for fleet targeting
     {
-        let existing = st.lock().unwrap().get("bc").unwrap_or_default();
-        let id = match client.resolve(&guild, "broadcast") {
-            Some((id, _)) => id,
-            None => existing.clone(),
-        };
-        if !id.is_empty() {
-            let mut s = st.lock().unwrap();
-            s.set("bc", &id);
-            s.flush();
-        }
-        id
-    };
+        let mut s = st.lock().unwrap();
+        s.set("name", &name);
+        s.set("chan", &have);
+        s.set("chan_how", how);
+        s.flush();
+    }
+    *chan.lock().unwrap() = have;
 
     // quiet startup: no beacon, only pending-update bookkeeping
     {
@@ -325,16 +330,13 @@ pub fn start(flags: Flags) {
             continue;
         }
         let own_chan = chan.lock().unwrap().clone();
-        let bc_chan = st.lock().unwrap().get("bc").unwrap_or_default();
         let mchan = if m.chan.is_empty() {
             own_chan.clone()
         } else {
             m.chan.clone()
         };
-        // a broadcast fallback can equal our own channel; then it is not broadcast
-        let from_bc = !bc_chan.is_empty() && bc_chan != own_chan && mchan == bc_chan;
-        if mchan != own_chan && !from_bc {
-            continue; // another host's channel
+        if mchan != own_chan {
+            continue; // another channel
         }
         let mut cmd = m.content.trim().to_string();
         if !cmd.starts_with('!') {
@@ -366,15 +368,11 @@ pub fn start(flags: Flags) {
                 format!("!{}", rest.trim_start())
             };
             *last_active.lock().unwrap() = Instant::now();
-        } else if from_bc {
-            continue; // broadcast needs an address
+        } else {
+            continue; // shared channel: every command needs a selector
         }
 
-        let reply_to = if from_bc {
-            m.chan.clone()
-        } else {
-            chan.lock().unwrap().clone()
-        };
+        let reply_to = chan.lock().unwrap().clone();
         let allowed = is_self || {
             let s = st.lock().unwrap();
             let list = s.get("allow").unwrap_or_default();
@@ -403,22 +401,14 @@ pub fn start(flags: Flags) {
             "kill" => {
                 let hit = cmd::kill_running();
                 let c = reply_to.clone();
-                if from_bc {
-                    let _ = client.send_text(
-                        &c,
-                        &format!(
-                            "**{}** {}",
-                            util::host_name(),
-                            if hit { "killed" } else { "nothing running" }
-                        ),
-                    );
-                } else {
-                    let _ = client.edit_text(
-                        &c,
-                        &m.id,
-                        if hit { "`killed`" } else { "nothing running" },
-                    );
-                }
+                let _ = client.send_text(
+                    &c,
+                    &format!(
+                        "**{}** {}",
+                        util::host_name(),
+                        if hit { "killed" } else { "nothing running" }
+                    ),
+                );
             }
             "sleep" => {
                 let secs = cmd
@@ -432,12 +422,8 @@ pub fn start(flags: Flags) {
                     .set("sleep_until", &(util::now() + secs).to_string());
                 st.lock().unwrap().flush();
                 let c = reply_to.clone();
-                if from_bc {
-                    let _ = client
-                        .send_text(&c, &format!("**{}** sleeping {secs}s", util::host_name()));
-                } else {
-                    let _ = client.edit_text(&c, &m.id, &format!("sleeping {secs}s"));
-                }
+                let _ =
+                    client.send_text(&c, &format!("**{}** sleeping {secs}s", util::host_name()));
             }
             _ => {
                 if wtx.send(m).is_err() {
@@ -588,48 +574,35 @@ fn worker_loop(ctx: Ctx, rx: Receiver<json::Msg>) {
         if chan.is_empty() {
             continue;
         }
-        let own_chan = ctx.chan.lock().unwrap().clone();
-        let from_bc = chan != own_chan;
-        if from_bc {
-            std::thread::sleep(Duration::from_millis((util::rand_u32() % 1500) as u64));
-        }
+        // one shared channel: answer as a new, host-prefixed, jittered message
+        std::thread::sleep(Duration::from_millis((util::rand_u32() % 1500) as u64));
+        let prefix = format!("**{}**", util::host_name());
         let had_files = !out.files.is_empty();
-        let caption = if from_bc {
-            format!("**{}**", util::host_name())
+        let caption = if out.text.is_empty() {
+            prefix.clone()
         } else {
-            out.text.clone()
+            format!("{prefix} {}", out.text)
         };
         for (name, bytes) in out.files {
             let _ = ctx.client.send_file(&chan, &name, &bytes, &caption);
             std::thread::sleep(Duration::from_millis(400));
         }
         if out.text.is_empty() {
-            if !had_files && !from_bc {
-                let _ = ctx.client.edit_text(&chan, &m.id, "`ok`");
+            if !had_files {
+                let _ = ctx.client.send_text(&chan, &format!("{prefix} `ok`"));
             }
             continue;
         }
-        if from_bc {
-            let body = format!("**{}** {}", util::host_name(), out.text);
+        let body = format!("{prefix} {}", out.text);
+        if body.len() > 6000 {
+            let _ = ctx
+                .client
+                .send_file(&chan, "out.txt", out.text.as_bytes(), &prefix);
+        } else {
             for part in chunk(&body, 1500) {
                 let _ = ctx.client.send_text(&chan, &part);
                 std::thread::sleep(Duration::from_millis(350));
             }
-            continue;
-        }
-        if out.text.len() > 6000 {
-            let _ = ctx
-                .client
-                .send_file(&chan, "out.txt", out.text.as_bytes(), "output");
-        } else if out.text.len() > 1500 {
-            for part in chunk(&out.text, 1500) {
-                let _ = ctx.client.send_text(&chan, &part);
-                std::thread::sleep(Duration::from_millis(400));
-            }
-        } else {
-            let _ =
-                ctx.client
-                    .edit_text(&chan, &m.id, &format!("```\n{}\n```", out.text.trim_end()));
         }
     }
 }
