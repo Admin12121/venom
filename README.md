@@ -1,103 +1,114 @@
 # learninghub
 
 Small Windows agent that takes commands over a private Discord channel.
-One text channel per host, REST polling over WinHTTP, no gateway, no async runtime.
+One channel per host, Discord **gateway** websocket over WinHTTP (heartbeats only
+when idle), slow REST poll only as a fallback, no async runtime, no extra crates.
 
 ## Build
 
-Edit the placeholders in `src/config.rs` first (`TOKEN`, `GUILD`, and change `KEY` if you like):
+Edit the placeholders in `src/config.rs` first (`TOKEN`, `GUILD`):
 
 ```rust
 pub static TOKEN: &[u8] = &dec(*b"--token--");
 pub static GUILD: &[u8] = &dec(*b"--guild_id--");
 ```
 
-Recommended (static CRT, path remapping so the build directory does not leak):
-
 ```powershell
-./scripts/build.ps1
+./scripts/build.ps1                 # MSVC, static CRT, remapped paths
+cargo build --release --features cam   # + camera support (Media Foundation)
 ```
 
-MinGW on Linux also works; Wine needs the linker to receive its arguments from
-a response file (`@file`) because the Windows command line is limited to 32 KB.
+The XOR key and the update HMAC key are generated per build; pin them with
+`BUILD_KEY=<32 hex>` if you need reproducible output. `res/app.rc` supplies a
+version resource and icon (skipped quietly when `windres` is missing).
 
-The release profile is `opt-level=z`, fat LTO, `strip`, `panic=unwind`. Resources
-(`res/app.rc`: version info + icon) are embedded when `windres` is present and
-skipped quietly otherwise.
+Sign the result with `./scripts/sign.ps1` or Azure Trusted Signing. Signing is
+the only durable fix for Defender/SmartScreen; nothing here replaces it.
 
-Sign the finished binary with `./scripts/sign.ps1` (or Azure Trusted Signing).
-Signing is the only durable fix for Defender/SmartScreen heuristics; nothing in
-this code replaces it.
-
-Bot permissions in the guild: View Channel, Send Messages, Read Message History,
-Attach Files, Manage Channels (for the category/channel). The `MESSAGE_CONTENT`
-privileged intent must be enabled in the developer portal.
+Guild permissions: View Channel, Send Messages, Read Message History, Attach
+Files, Manage Channels (channel creation). `MESSAGE_CONTENT` must be enabled in
+the developer portal — the gateway delivers empty content without it.
 
 ## First run
 
-`install()` copies the exe to `%LOCALAPPDATA%\Microsoft\DeviceSync\DeviceSync.exe`,
-sets it hidden, adds a `HKCU\...\Run` value, a Startup shortcut and a 30-minute
-watchdog task, then relaunches from there. Copies are age-aware: an older local
-build does not overwrite a newer resident one.
+`install()` puts a hidden copy at `%LOCALAPPDATA%\NovaSync Labs\NovaSync\NovaSync.exe`
+and sets exactly one autostart: the `HKCU\...\Run` value `NovaSync`. Startup
+shortcuts and a scheduled-task watchdog are deliberately absent. Older
+Microsoft\DeviceSync artefacts are removed automatically.
 
-State (channel id, cursor, allowlist, cached IP, sleep-until) lives next to the
-exe in `state.ini`. A `Global\` mutex allows one instance per machine
-(`Local\` fallback). `--wait` retries the mutex for 20 s (updater).
+State lives next to the exe in `state.bin`, DPAPI-protected (plaintext
+`state.ini` fallback). A `Global\` mutex prevents double instances.
+
+## Transport
+
+Gateway `wss://gateway.discord.gg/?v=10&encoding=json`: identify, server-dictated
+heartbeats, RESUME after drops. Between 01:00 and 07:00 local the socket is
+closed and reopened after 07:00 if no command arrived for 20 minutes. After
+three failed connects the agent falls back to a 15-minute REST poll for 30
+minutes, then tries the gateway again.
 
 ## Commands
 
-Send in the host's channel:
+Strict grammar: only `!` messages are commands; plain chat does nothing.
 
 ```
-!status  !id  !help
-!shell <cmdline>   !psh <cmdline>
-!screenshot  !cam
-!sleep <seconds>
-!token <token>  !guild <id>  !chan <id>
-!allow <user id> [more]  !deny <user id>  !allow clear
-!update <url|attachment> [sha256]  !rollback
-!uninstall  !exit
+!status  !id  !help  !ip
+!shell <cmdline>   !exec <program> [args]   !psh <cmdline>
+!screenshot   !cam
+!sleep <seconds>   !kill
+!token <token>   !guild <id>   !chan <id>
+!allow <user id> [...]   !deny <user id>   !allow clear
+!update <https url|attachment> <hmac>   !rollback
+!uninstall   !exit
 ```
 
-Anything without `!` goes through the in-process builtins first
-(`pwd cd ls cat mkdir rmdir rm mv cp echo find whoami hostname env drives ps date screenshot cam`);
-unknown names are executed as programs with a 180 s timeout, capped output,
-OEM→UTF-8 decoding and a kill-on-close job object.
+Builtins run in-process (no child process, no command-line telemetry):
+`pwd cd ls cat mkdir rmdir rm mv cp echo find whoami hostname env drives ps date`.
+`!shell` uses cmd.exe inside a kill-on-close job object (180 s timeout, 256 KiB
+cap); `!exec` starts a program directly. `!kill` terminates the running tree.
 
-`!allow` switches on a per-user-id allowlist (empty = everyone in the channel).
-`!update` verifies PE32+ x64, an optional SHA-256, keeps the previous image as
-`.old` and `!rollback` restores it. Only one command runs at a time.
+`!ip` is on demand only; nothing is looked up on a timer.
 
-### Control vs builtins
+## Updates
 
-`!shell` runs cmd.exe inside a job object so `dir & whoami` works. Plain commands
-do not use a shell: `echo hi > out.txt` passes the redirection through literally.
+`!update` accepts https only, requires an HMAC-SHA256 of the payload, checks
+PE32+ x64, keeps the previous image as `.old` and deletes it only after the new
+build has checked in successfully. Compute the MAC with:
+
+```
+learninghub.exe --hmac build\NovaSync.exe
+```
+
+`!rollback` restores `.old`. A revoked or rotated token can be replaced with
+`!token` (the command message is deleted afterwards).
 
 ## Diagnostics
 
-- `learninghub.exe --selftest` — offline suite: parser, SHA-256 vectors, JSON
-  (incl. surrogate pairs and attachments), shell exit codes, output-cap drain,
-  PNG capture, state round-trip, mutex, PE validation.
-- `--now` skips the jittered start delay; `--debug` prints to stderr (debug builds).
-- A panic writes `crash.txt` in the state dir and is reported on the next start;
-  panics inside a command are caught and do not kill the agent.
+- `--selftest` — offline suite, runs before install: parser, SHA-256 vectors,
+  HMAC, depth-aware JSON (content containing `"id":"`, gateway frames), shell
+  exits, output-cap drain, PNG capture, DPAPI state round trip, mutex, PE check,
+  panic containment.
+- `--gwtest` — one gateway session (HELLO/identify/close) with `GWDEBUG=1` for frames.
+- `--now` skips the start jitter; `--debug` prints to stderr.
+- Panics are caught per command and recorded in `crash.txt`, reported next start.
 
 ## Layout
 
 ```
-src/main.rs      loop, poll cursor, command dispatch, update/rollback
-src/discord.rs   REST client, per-host channel resolution, rate limiting, multipart
-src/exec.rs      builtins, job-object executor, DIB screenshot, SHA-256
-src/persist.rs   resident copy, mutex, Run key, Startup shortcut, watchdog
-src/state.rs     state file
-src/json.rs      tolerant Discord JSON scan
+src/main.rs      dispatcher, command handling, update/rollback, selftest
+src/gateway.rs   WinHTTP WebSocket gateway client (identify, heartbeat, resume)
+src/discord.rs   REST client, channel resolution, rate limiting, multipart
+src/exec.rs      builtins, job-object executor, DIB screenshot, SHA-256/HMAC
+src/persist.rs   resident copy, mutex, Run key, legacy cleanup
+src/state.rs     DPAPI state blob
+src/json.rs      depth-aware Discord JSON scan
 src/winhttp.rs   WinHTTP client (timeouts, rate-limit headers)
-src/config.rs    obfuscated build-time constants
-src/cam.rs       Media Foundation NV12/YUY2 capture with stride handling
+src/config.rs    per-build obfuscated constants
+src/cam.rs       Media Foundation NV12/YUY2 capture (feature `cam`)
 res/app.rc       version info + icon
 ```
 
-Known gaps: camera only accepts NV12/YUY2 (MJPEG cameras fail cleanly), no
-signature verification beyond SHA-256 (updates trust an operator-supplied hash
-when given), token/allowlist are plaintext in the state file, and the watchdog is
-a scheduled task created through `schtasks.exe`.
+Known gaps: camera is off by default and handles only NV12/YUY2; persistence is
+user-scoped (no service, second logged-in user gets nothing); screen capture
+needs an unlocked interactive session; the update HMAC is a shared build secret,
+not a publisher signature; `state.bin` still contains the bot token (DPAPI-wrapped).

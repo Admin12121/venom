@@ -100,14 +100,6 @@ impl Client {
         }
     }
 
-    pub fn me(&self) -> Option<String> {
-        let r = self.call("GET", "/users/@me", None, 65536)?;
-        if r.status != 200 {
-            return None;
-        }
-        json::str_field(&String::from_utf8_lossy(&r.body), "id")
-    }
-
     pub fn messages(&self, chan: &str, after: &str) -> Vec<Msg> {
         let path = format!("/channels/{chan}/messages?limit=50&after={after}");
         let Some(r) = self.call("GET", &path, None, 2 * 1024 * 1024) else {
@@ -156,6 +148,14 @@ impl Client {
             )
             .map(|r| r.status),
             Some(200)
+        )
+    }
+
+    pub fn delete_message(&self, chan: &str, msg: &str) -> bool {
+        matches!(
+            self.call("DELETE", &format!("/channels/{chan}/messages/{msg}"), None, 65536)
+                .map(|r| r.status),
+            Some(204) | Some(200)
         )
     }
 

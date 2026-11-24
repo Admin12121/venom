@@ -213,7 +213,7 @@ pub fn request(
 }
 
 pub fn get_public_ip() -> Option<String> {
-    let url = format!("https://{}/text", crate::config::ip_host());
+    let url = format!("https://{}/", crate::config::ip_host());
     let r = request(&url, "GET", &[], None, 4096)?;
     if r.status != 200 {
         return None;

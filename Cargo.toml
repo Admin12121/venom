@@ -1,6 +1,6 @@
 [package]
 name = "learninghub"
-version = "0.3.0"
+version = "1.0.0"
 edition = "2021"
 authors = ["admin12121"]
 license = "MIT OR Apache-2.0"
@@ -9,6 +9,10 @@ categories = ["command-line-utilities"]
 
 [build-dependencies]
 embed-resource = "3"
+
+[features]
+default = []
+cam = ["windows/Win32_Media_MediaFoundation"]
 
 [dependencies]
 windows = { version = "0.52", features = [
@@ -21,6 +25,7 @@ windows = { version = "0.52", features = [
     "Win32_Globalization",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_IO",
+    "Win32_System_SystemInformation",
     "Win32_System_WindowsProgramming",
     "Win32_Storage_FileSystem",
     "Win32_Security_Cryptography",
@@ -28,7 +33,6 @@ windows = { version = "0.52", features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_Graphics_Gdi",
     "Win32_System_Memory",
-    "Win32_Media_MediaFoundation",
 ] }
 windows-sys = { version = "0.52", features = ["Win32_Networking_WinHttp", "Win32_Foundation"] }
 png = { version = "0.18", default-features = false }

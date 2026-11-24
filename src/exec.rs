@@ -105,9 +105,21 @@ fn oem_decode(b: &[u8]) -> String {
     }
 }
 
+static RUN_JOB: std::sync::Mutex<Option<isize>> = std::sync::Mutex::new(None);
+
+/// Terminate whatever is currently running (called from !kill).
+pub fn kill_running() -> bool {
+    let g = RUN_JOB.lock().unwrap();
+    match *g {
+        Some(h) => unsafe { TerminateJobObject(HANDLE(h), 137).is_ok() },
+        None => false,
+    }
+}
+
 struct Job(HANDLE);
 impl Drop for Job {
     fn drop(&mut self) {
+        *RUN_JOB.lock().unwrap() = None;
         unsafe {
             let _ = CloseHandle(self.0);
         }
@@ -180,6 +192,7 @@ pub fn run_process(argv: &[String]) -> (i32, Vec<u8>, Vec<u8>, bool, bool) {
 
     let job = make_job();
     if let Some(j) = &job {
+        *RUN_JOB.lock().unwrap() = Some(j.0 .0);
         unsafe {
             if let Ok(p) = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, false, child.id()) {
                 let _ = AssignProcessToJobObject(j.0, p);
@@ -492,6 +505,7 @@ pub fn screenshot_file() -> Out {
     }
 }
 
+#[cfg(feature = "cam")]
 pub fn cam_file() -> Out {
     match crate::cam::capture_camera_png() {
         Some(b) => Out {
@@ -500,6 +514,11 @@ pub fn cam_file() -> Out {
         },
         None => Out::t("camera capture failed"),
     }
+}
+
+#[cfg(not(feature = "cam"))]
+pub fn cam_file() -> Out {
+    Out::t("cam not built (cargo build --features cam)")
 }
 
 const SRCCOPY: u32 = 0x00CC0020;
@@ -612,7 +631,7 @@ const K256: [u32; 64] = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
-pub fn sha256_hex(data: &[u8]) -> String {
+pub fn sha256_raw(data: &[u8]) -> [u8; 32] {
     let mut h: [u32; 8] = [
         0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
     ];
@@ -661,9 +680,46 @@ pub fn sha256_hex(data: &[u8]) -> String {
         h[6] = h[6].wrapping_add(g);
         h[7] = h[7].wrapping_add(hh);
     }
-    let mut out = String::with_capacity(64);
-    for v in h {
-        out.push_str(&format!("{v:08x}"));
+    let mut out = [0u8; 32];
+    for (i, v) in h.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&v.to_be_bytes());
     }
     out
+}
+
+pub fn sha256_hex(data: &[u8]) -> String {
+    let d = sha256_raw(data);
+    let mut s = String::with_capacity(64);
+    for b in d {
+        s.push_str(&format!("{b:02x}"));
+    }
+    s
+}
+
+/// HMAC-SHA256 over the payload with the per-build key.
+pub fn hmac_hex(data: &[u8]) -> String {
+    let key = &crate::config::MAC_KEY;
+    let mut k = [0u8; 64];
+    if key.len() > 64 {
+        k[..32].copy_from_slice(&sha256_raw(key));
+    } else {
+        k[..key.len()].copy_from_slice(key);
+    }
+    let mut inner = Vec::with_capacity(64 + data.len());
+    inner.extend(k.iter().map(|b| b ^ 0x36));
+    inner.extend_from_slice(data);
+    let ih = sha256_raw(&inner);
+    let mut outer = Vec::with_capacity(96);
+    outer.extend(k.iter().map(|b| b ^ 0x5c));
+    outer.extend_from_slice(&ih);
+    let mac = sha256_raw(&outer);
+    let mut s = String::with_capacity(64);
+    for b in mac {
+        s.push_str(&format!("{b:02x}"));
+    }
+    s
+}
+
+pub fn verify_hmac(data: &[u8], want: &str) -> bool {
+    hmac_hex(data).eq_ignore_ascii_case(want)
 }

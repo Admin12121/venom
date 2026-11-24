@@ -54,34 +54,122 @@ fn unesc(s: &str) -> String {
     o
 }
 
-fn raw_field<'a>(obj: &'a str, key: &str) -> Option<&'a str> {
-    let pat = format!("\"{key}\":\"");
-    let i = obj.find(&pat)? + pat.len();
+/// Index just after the colon for a depth-1 key, or None.
+fn value_start(obj: &str, key: &str) -> Option<usize> {
     let b = obj.as_bytes();
-    let mut j = i;
+    let mut depth = 0i32;
+    let mut i = 0usize;
+    while i < b.len() {
+        match b[i] {
+            b'"' => {
+                let start = i + 1;
+                let mut j = start;
+                let mut esc = false;
+                while j < b.len() {
+                    if esc {
+                        esc = false;
+                    } else if b[j] == b'\\' {
+                        esc = true;
+                    } else if b[j] == b'"' {
+                        break;
+                    }
+                    j += 1;
+                }
+                if depth == 1 && &obj[start..j] == key {
+                    let mut k = j + 1;
+                    while k < b.len() && (b[k] as char).is_ascii_whitespace() {
+                        k += 1;
+                    }
+                    if k < b.len() && b[k] == b':' {
+                        k += 1;
+                        while k < b.len() && (b[k] as char).is_ascii_whitespace() {
+                            k += 1;
+                        }
+                        return Some(k);
+                    }
+                }
+                i = j + 1;
+                continue;
+            }
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => depth -= 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// String value for `key` at depth 1 only, so `"id":"` inside content cannot
+/// shadow the real field.
+fn raw_field<'a>(obj: &'a str, key: &str) -> Option<&'a str> {
+    let vs = value_start(obj, key)?;
+    if obj.as_bytes().get(vs) != Some(&b'"') {
+        return None;
+    }
+    let b = obj.as_bytes();
+    let mut v = vs + 1;
     let mut esc = false;
-    while j < b.len() {
-        let c = b[j];
+    while v < b.len() {
         if esc {
             esc = false;
-        } else if c == b'\\' {
+        } else if b[v] == b'\\' {
             esc = true;
-        } else if c == b'"' {
-            return Some(&obj[i..j]);
+        } else if b[v] == b'"' {
+            return Some(&obj[vs + 1..v]);
         }
-        j += 1;
+        v += 1;
     }
     None
 }
 
 pub fn num_field(obj: &str, key: &str) -> Option<f64> {
-    let pat = format!("\"{key}\":");
-    let i = obj.find(&pat)? + pat.len();
-    let rest = obj[i..].trim_start();
+    let i = value_start(obj, key)?;
+    let rest = &obj[i..];
     let end = rest
         .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-' || c == '+' || c == 'e' || c == 'E'))
         .unwrap_or(rest.len());
     rest[..end].parse::<f64>().ok()
+}
+
+/// Raw `{...}` value for `key` at depth 1.
+pub fn obj_field<'a>(obj: &'a str, key: &str) -> Option<&'a str> {
+    let vs = value_start(obj, key)?;
+    let b = obj.as_bytes();
+    if b.get(vs) != Some(&b'{') {
+        return None;
+    }
+    let mut d = 0i32;
+    let mut ins = false;
+    let mut esc = false;
+    let mut i = vs;
+    while i < b.len() {
+        let c = b[i];
+        if ins {
+            if esc {
+                esc = false;
+            } else if c == b'\\' {
+                esc = true;
+            } else if c == b'"' {
+                ins = false;
+            }
+            i += 1;
+            continue;
+        }
+        match c {
+            b'"' => ins = true,
+            b'{' => d += 1,
+            b'}' => {
+                d -= 1;
+                if d == 0 {
+                    return Some(&obj[vs + 1..i]);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
 }
 
 pub fn str_field(obj: &str, key: &str) -> Option<String> {
