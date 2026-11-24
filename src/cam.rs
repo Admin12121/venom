@@ -1,328 +1,227 @@
+// Camera capture: NV12/YUY2 only, negotiated explicitly, stride-aware,
+// memory PNG, RAII cleanup. Unsupported native formats are reported as
+// failures instead of being mis-decoded.
+#[cfg(windows)]
+use std::ptr;
 
 #[cfg(windows)]
-use std::{ptr, path::Path};
+use windows::Win32::Media::MediaFoundation::*;
 #[cfg(windows)]
-use std::os::windows::ffi::OsStrExt;
+use windows::Win32::System::Com::CoTaskMemFree;
 
 #[cfg(windows)]
-use windows::{
-    core::{GUID, PCWSTR, Result},
-    Win32::{
-        Foundation::BOOL,
-        Graphics::GdiPlus::*,
-        Media::MediaFoundation::*,
-    },
-};
+const NV12: u32 = 0x3231564E;
+#[cfg(windows)]
+const YUY2: u32 = 0x32595559;
 
 #[cfg(windows)]
-fn png_clsid() -> GUID {
-    GUID::from_values(
-        0x557CF406,
-        0x1A04,
-        0x11D3,
-        [0x9A, 0x73, 0x00, 0x00, 0xF8, 0x1E, 0xF3, 0x2E],
-    )
+struct DevArray {
+    ptr: *mut Option<IMFActivate>,
+    count: u32,
 }
-
 #[cfg(windows)]
-const PIXEL_FORMAT_32BPP_ARGB: u32 = 0x26200A;
-
-#[cfg(windows)]
-fn nv12_to_rgb(nv12_data: &[u8], width: u32, height: u32) -> Vec<u8> {
-    let mut rgb = vec![0u8; (width * height * 4) as usize];
-    let y_plane_size = (width * height) as usize;
-    let uv_plane_offset = y_plane_size;
-
-    for y in 0..height {
-        for x in 0..width {
-            let y_idx = (y * width + x) as usize;
-            if y_idx >= y_plane_size {
-                continue;
+impl Drop for DevArray {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.ptr.is_null() {
+                for dev in std::slice::from_raw_parts(self.ptr, self.count as usize) {
+                    if let Some(d) = dev {
+                        let _ = d.ShutdownObject();
+                    }
+                }
+                CoTaskMemFree(Some(self.ptr.cast()));
             }
-
-            let y_val = nv12_data[y_idx] as i32;
-            let uv_row = y / 2;
-            let uv_col = (x / 2) * 2;
-            let uv_idx = uv_plane_offset + (uv_row * width + uv_col) as usize;
-
-            if uv_idx + 1 >= nv12_data.len() {
-                continue;
-            }
-
-            let u = nv12_data[uv_idx] as i32 - 128;
-            let v = nv12_data[uv_idx + 1] as i32 - 128;
-
-            let rgb_idx = (y * width + x) as usize * 4;
-            if rgb_idx + 3 >= rgb.len() {
-                continue;
-            }
-
-            let r = (y_val + (1.402 * v as f32) as i32).clamp(0, 255) as u8;
-            let g = (y_val - (0.344 * u as f32) as i32 - (0.714 * v as f32) as i32).clamp(0, 255) as u8;
-            let b = (y_val + (1.772 * u as f32) as i32).clamp(0, 255) as u8;
-
-            rgb[rgb_idx] = b;
-            rgb[rgb_idx + 1] = g;
-            rgb[rgb_idx + 2] = r;
-            rgb[rgb_idx + 3] = 255;
         }
     }
-
-    rgb
 }
 
 #[cfg(windows)]
-fn yuy2_to_rgb(yuy2_data: &[u8], width: u32, height: u32) -> Vec<u8> {
-    let mut rgb = vec![0u8; (width * height * 4) as usize];
+struct SourceGuard(#[allow(dead_code)] IMFMediaSource);
+#[cfg(windows)]
+impl Drop for SourceGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.0.Shutdown();
+        }
+    }
+}
 
-    for y in 0..height {
-        for x in 0..(width / 2) {
-            let yuy2_idx = ((y * width * 2) + (x * 4)) as usize;
-            if yuy2_idx + 3 >= yuy2_data.len() {
+/// BT.601 limited range (Y 16..235), the range cameras actually deliver.
+#[cfg(windows)]
+#[inline]
+fn px(y: u8, u: i32, v: i32) -> [u8; 4] {
+    let y = (y as i32 - 16) as f32 * 1.164;
+    let (u, v) = (u as f32, v as f32);
+    let r = y + 1.596 * v;
+    let g = y - 0.391 * u - 0.813 * v;
+    let b = y + 2.018 * u;
+    [
+        r.clamp(0., 255.) as u8,
+        g.clamp(0., 255.) as u8,
+        b.clamp(0., 255.) as u8,
+        255,
+    ]
+}
+
+#[cfg(windows)]
+fn nv12_to_rgba(d: &[u8], w: usize, h: usize, stride: usize) -> Vec<u8> {
+    let mut out = vec![0u8; w * h * 4];
+    let uv = stride * h;
+    for y in 0..h {
+        for x in 0..w {
+            let yi = y * stride + x;
+            let ci = uv + (y / 2) * stride + (x / 2) * 2;
+            if yi >= d.len() || ci + 1 >= d.len() {
+                continue;
+            }
+            let u = d[ci] as i32 - 128;
+            let v = d[ci + 1] as i32 - 128;
+            out[(y * w + x) * 4..(y * w + x) * 4 + 4].copy_from_slice(&px(d[yi], u, v));
+        }
+    }
+    out
+}
+
+#[cfg(windows)]
+fn yuy2_to_rgba(d: &[u8], w: usize, h: usize, stride: usize) -> Vec<u8> {
+    let mut out = vec![0u8; w * h * 4];
+    for y in 0..h {
+        for x in 0..w / 2 {
+            let i = y * stride + x * 4;
+            if i + 3 >= d.len() {
                 break;
             }
-
-            let y0 = yuy2_data[yuy2_idx] as i32;
-            let u = yuy2_data[yuy2_idx + 1] as i32 - 128;
-            let y1 = yuy2_data[yuy2_idx + 2] as i32;
-            let v = yuy2_data[yuy2_idx + 3] as i32 - 128;
-
-            let rgb_idx = ((y * width + x * 2) * 4) as usize;
-            if rgb_idx + 3 < rgb.len() {
-                let r = (y0 + (1.402 * v as f32) as i32).clamp(0, 255) as u8;
-                let g = (y0 - (0.344 * u as f32) as i32 - (0.714 * v as f32) as i32).clamp(0, 255) as u8;
-                let b = (y0 + (1.772 * u as f32) as i32).clamp(0, 255) as u8;
-
-                rgb[rgb_idx] = b;
-                rgb[rgb_idx + 1] = g;
-                rgb[rgb_idx + 2] = r;
-                rgb[rgb_idx + 3] = 255;
-            }
-
-            let rgb_idx2 = ((y * width + x * 2 + 1) * 4) as usize;
-            if rgb_idx2 + 3 < rgb.len() {
-                let r = (y1 + (1.402 * v as f32) as i32).clamp(0, 255) as u8;
-                let g = (y1 - (0.344 * u as f32) as i32 - (0.714 * v as f32) as i32).clamp(0, 255) as u8;
-                let b = (y1 + (1.772 * u as f32) as i32).clamp(0, 255) as u8;
-
-                rgb[rgb_idx2] = b;
-                rgb[rgb_idx2 + 1] = g;
-                rgb[rgb_idx2 + 2] = r;
-                rgb[rgb_idx2 + 3] = 255;
-            }
+            let u = d[i + 1] as i32 - 128;
+            let v = d[i + 3] as i32 - 128;
+            let a = (y * w + x * 2) * 4;
+            out[a..a + 4].copy_from_slice(&px(d[i], u, v));
+            out[a + 4..a + 8].copy_from_slice(&px(d[i + 2], u, v));
         }
     }
-
-    rgb
+    out
 }
 
 #[cfg(windows)]
-pub fn capture_camera(path: &Path) -> Result<bool> {
+pub fn capture_camera_png() -> Option<Vec<u8>> {
     unsafe {
-        let mut token = 0;
-        let startup_input = GdiplusStartupInput {
-            GdiplusVersion: 1,
-            DebugEventCallback: 0,
-            SuppressBackgroundThread: BOOL(0),
-            SuppressExternalCodecs: BOOL(0),
-        };
-        GdiplusStartup(&mut token, &startup_input, ptr::null_mut());
+        if MFStartup(MF_VERSION, MFSTARTUP_LITE).is_err() {
+            return None;
+        }
+        let r = capture_inner();
+        let _ = MFShutdown();
+        r
+    }
+}
 
-        MFStartup(MF_VERSION, MFSTARTUP_LITE)?;
-
-        let mut attributes: Option<IMFAttributes> = None;
-        MFCreateAttributes(&mut attributes, 1)?;
-        let attributes = attributes.unwrap();
-        attributes.SetGUID(
+#[cfg(windows)]
+unsafe fn capture_inner() -> Option<Vec<u8>> {
+    let mut attrs_opt: Option<IMFAttributes> = None;
+    MFCreateAttributes(&mut attrs_opt, 1).ok()?;
+    let attrs = attrs_opt?;
+    attrs
+        .SetGUID(
             &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE,
             &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID,
-        )?;
+        )
+        .ok()?;
 
-        let mut pp_devices: *mut Option<IMFActivate> = ptr::null_mut();
-        let mut count = 0u32;
-
-        MFEnumDeviceSources(&attributes, &mut pp_devices, &mut count)?;
-
-        if count == 0 || pp_devices.is_null() {
-            MFShutdown()?;
-            GdiplusShutdown(token);
-            return windows::core::Result::Ok(false);
-        }
-
-        let first_device_opt = &*pp_devices;
-        if first_device_opt.is_none() {
-            MFShutdown()?;
-            GdiplusShutdown(token);
-            return windows::core::Result::Ok(false);
-        }
-
-        let first_camera = first_device_opt.as_ref().unwrap();
-        let media_source: IMFMediaSource = match first_camera.ActivateObject() {
-            Result::Ok(ms) => ms,
-            Err(_) => {
-                MFShutdown()?;
-                GdiplusShutdown(token);
-                return windows::core::Result::Ok(false);
-            }
-        };
-
-        let mut reader_attr: Option<IMFAttributes> = None;
-        MFCreateAttributes(&mut reader_attr, 1)?;
-        let reader_attr = reader_attr.as_ref().unwrap();
-        reader_attr.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)?;
-
-        let reader: IMFSourceReader = match MFCreateSourceReaderFromMediaSource(&media_source, Some(reader_attr)) {
-            Result::Ok(r) => r,
-            Err(_) => {
-                MFShutdown()?;
-                GdiplusShutdown(token);
-                return windows::core::Result::Ok(false);
-            }
-        };
-
-        let media_type: IMFMediaType = match reader.GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32) {
-            Result::Ok(mt) => mt,
-            Err(_) => {
-                MFShutdown()?;
-                GdiplusShutdown(token);
-                return windows::core::Result::Ok(false);
-            }
-        };
-
-        let frame_size: u64 = match media_type.GetUINT64(&MF_MT_FRAME_SIZE) {
-            Result::Ok(fs) => fs,
-            Err(_) => {
-                MFShutdown()?;
-                GdiplusShutdown(token);
-                return windows::core::Result::Ok(false);
-            }
-        };
-        let width = (frame_size >> 32) as u32;
-        let height = (frame_size & 0xFFFFFFFF) as u32;
-
-        let subtype = match media_type.GetGUID(&MF_MT_SUBTYPE) {
-            Result::Ok(st) => st,
-            Err(_) => {
-                MFShutdown()?;
-                GdiplusShutdown(token);
-                return windows::core::Result::Ok(false);
-            }
-        };
-
-        let mut sample: Option<IMFSample> = None;
-
-        for _ in 1..=10 {
-            let mut actual_stream_index: u32 = 0;
-            let mut stream_flags: u32 = 0;
-            let mut timestamp: i64 = 0;
-
-            match reader.ReadSample(
-                MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
-                0,
-                Some(&mut actual_stream_index),
-                Some(&mut stream_flags),
-                Some(&mut timestamp),
-                Some(&mut sample),
-            ) {
-                Result::Ok(_) => {
-                    if sample.is_some() {
-                        break;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(100));
-                }
-                Err(_) => {
-                    MFShutdown()?;
-                    GdiplusShutdown(token);
-                    return windows::core::Result::Ok(false);
-                }
-            }
-        }
-
-        if sample.is_none() {
-            MFShutdown()?;
-            GdiplusShutdown(token);
-            return windows::core::Result::Ok(false);
-        }
-
-        let sample = sample.unwrap();
-        let buffer: IMFMediaBuffer = match sample.ConvertToContiguousBuffer() {
-            Result::Ok(buf) => buf,
-            Err(_) => {
-                MFShutdown()?;
-                GdiplusShutdown(token);
-                return windows::core::Result::Ok(false);
-            }
-        };
-
-        let mut data_ptr: *mut u8 = ptr::null_mut();
-        let mut max_len: u32 = 0;
-        let mut current_len: u32 = 0;
-
-        match buffer.Lock(&mut data_ptr, Some(&mut max_len), Some(&mut current_len)) {
-            Result::Ok(_) => {},
-            Err(_) => {
-                MFShutdown()?;
-                GdiplusShutdown(token);
-                return windows::core::Result::Ok(false);
-            }
-        }
-
-        if data_ptr.is_null() {
-            buffer.Unlock()?;
-            MFShutdown()?;
-            GdiplusShutdown(token);
-            return windows::core::Result::Ok(false);
-        }
-
-        let frame_data = std::slice::from_raw_parts(data_ptr, current_len as usize).to_vec();
-        buffer.Unlock()?;
-
-        let is_nv12 = subtype.data1 == 0x3231564E;
-        let rgb_data = if is_nv12 {
-            nv12_to_rgb(&frame_data, width, height)
-        } else {
-            yuy2_to_rgb(&frame_data, width, height)
-        };
-
-        let stride = (width * 4) as i32;
-        let mut bmp: *mut GpBitmap = ptr::null_mut();
-        let status = GdipCreateBitmapFromScan0(
-            width as i32,
-            height as i32,
-            stride,
-            PIXEL_FORMAT_32BPP_ARGB as i32,
-            Some(rgb_data.as_ptr()),
-            &mut bmp,
-        );
-
-        if status != Status(0) || bmp.is_null() {
-            MFShutdown()?;
-            GdiplusShutdown(token);
-            return windows::core::Result::Ok(false);
-        }
-
-        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-        let pcwstr = PCWSTR(wide.as_ptr());
-
-        let save_status = GdipSaveImageToFile(bmp as *mut GpImage, pcwstr, &png_clsid(), ptr::null_mut());
-
-        GdipDisposeImage(bmp as *mut GpImage);
-
-        let devices_slice = std::slice::from_raw_parts(pp_devices, count as usize);
-        for device_opt in devices_slice {
-            if let Some(device) = device_opt {
-                let _ = device.ShutdownObject();
-            }
-        }
-
-        MFShutdown()?;
-        GdiplusShutdown(token);
-
-        windows::core::Result::Ok(save_status == Status(0))
+    let mut pp: *mut Option<IMFActivate> = ptr::null_mut();
+    let mut count = 0u32;
+    MFEnumDeviceSources(&attrs, &mut pp, &mut count).ok()?;
+    let _devices = DevArray { ptr: pp, count };
+    if count == 0 || pp.is_null() {
+        return None;
     }
+    let source = SourceGuard((*pp).as_ref()?.ActivateObject().ok()?);
+
+    let mut rattrs_opt: Option<IMFAttributes> = None;
+    MFCreateAttributes(&mut rattrs_opt, 2).ok()?;
+    let rattrs = rattrs_opt?;
+    rattrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1).ok()?;
+    rattrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1).ok()?;
+
+    let reader = MFCreateSourceReaderFromMediaSource(&source.0, Some(&rattrs)).ok()?;
+    let stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+
+    let cur = reader.GetCurrentMediaType(stream).ok()?;
+    let fs = cur.GetUINT64(&MF_MT_FRAME_SIZE).ok()?;
+    let width = (fs >> 32) as u32;
+    let height = (fs & 0xFFFF_FFFF) as u32;
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let mut subtype = cur.GetGUID(&MF_MT_SUBTYPE).ok()?.data1;
+    let mut stride = cur.GetUINT32(&MF_MT_DEFAULT_STRIDE).unwrap_or(width).max(1) as usize;
+
+    // Force NV12: most drivers default to MJPEG, which we do not decode.
+    if subtype != NV12 {
+        if let Ok(mt) = MFCreateMediaType() {
+            let ok = mt.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12).is_ok()
+                && mt.SetUINT64(&MF_MT_FRAME_SIZE, fs).is_ok()
+                && mt
+                    .SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)
+                    .is_ok()
+                && reader.SetCurrentMediaType(stream, None, &mt).is_ok();
+            if ok {
+                subtype = NV12;
+                if let Ok(nt) = reader.GetCurrentMediaType(stream) {
+                    let s = nt.GetUINT32(&MF_MT_DEFAULT_STRIDE).unwrap_or(width).max(1) as usize;
+                    let abs = (-(s as i32)).unsigned_abs() as usize;
+                    stride = abs.max(width as usize);
+                }
+            }
+        }
+    }
+    if subtype != NV12 && subtype != YUY2 {
+        return None;
+    }
+
+    // Auto-exposure settles: keep the newest of up to 24 frames.
+    let mut last: Option<IMFSample> = None;
+    for i in 0..24 {
+        let mut sample: Option<IMFSample> = None;
+        let mut si = 0u32;
+        let mut flags = 0u32;
+        let mut ts = 0i64;
+        reader
+            .ReadSample(stream, 0, Some(&mut si), Some(&mut flags), Some(&mut ts), Some(&mut sample))
+            .ok()?;
+        if let Some(s) = sample {
+            last = Some(s);
+        }
+        if i >= 8 && last.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(80));
+    }
+    let sample = last?;
+
+    let buffer = sample.ConvertToContiguousBuffer().ok()?;
+    let mut data: *mut u8 = ptr::null_mut();
+    let mut max_len = 0u32;
+    let mut cur_len = 0u32;
+    buffer
+        .Lock(&mut data, Some(&mut max_len), Some(&mut cur_len))
+        .ok()?;
+    if data.is_null() {
+        buffer.Unlock().ok()?;
+        return None;
+    }
+    let frame = std::slice::from_raw_parts(data, cur_len as usize).to_vec();
+    buffer.Unlock().ok()?;
+
+    if frame.len() < stride * height as usize {
+        return None;
+    }
+    let rgba = if subtype == NV12 {
+        nv12_to_rgba(&frame, width as usize, height as usize, stride)
+    } else {
+        yuy2_to_rgba(&frame, width as usize, height as usize, stride)
+    };
+    crate::exec::encode_png_rgba(&rgba, width, height)
 }
 
 #[cfg(not(windows))]
-pub fn capture_camera(_path: &std::path::Path) -> windows::core::Result<bool> {
-    Ok(false)
+pub fn capture_camera_png() -> Option<Vec<u8>> {
+    None
 }

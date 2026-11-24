@@ -14,6 +14,7 @@ fn file() -> PathBuf {
 
 pub struct State {
     map: HashMap<String, String>,
+    dirty: bool,
 }
 
 impl State {
@@ -26,13 +27,25 @@ impl State {
                 }
             }
         }
-        State { map }
+        State { map, dirty: false }
     }
     pub fn get(&self, k: &str) -> Option<String> {
         self.map.get(k).filter(|v| !v.is_empty()).cloned()
     }
     pub fn set(&mut self, k: &str, v: &str) {
         self.map.insert(k.to_string(), v.to_string());
+        self.dirty = true;
+    }
+    pub fn del(&mut self, k: &str) {
+        self.map.remove(k);
+        self.dirty = true;
+    }
+    /// Flush only if something changed.
+    pub fn flush(&mut self) {
+        if !self.dirty {
+            return;
+        }
+        self.dirty = false;
         self.save();
     }
     fn save(&self) {

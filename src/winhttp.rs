@@ -10,7 +10,17 @@ pub fn wide(s: &str) -> Vec<u16> {
 
 pub struct Resp {
     pub status: u32,
+    pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+}
+
+impl Resp {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
 }
 
 pub fn split_url(url: &str) -> Option<(bool, String, String)> {
@@ -53,6 +63,37 @@ fn open_session(host: &str, port: u16) -> Option<(*mut core::ffi::c_void, *mut c
         Some((sess, conn))
     }
 }
+
+unsafe fn query_header(req: *mut core::ffi::c_void, name: &str) -> Option<String> {
+    let w = wide(name);
+    let mut buf = [0u16; 512];
+    let mut len: u32 = (buf.len() * 2) as u32;
+    let ok = WinHttpQueryHeaders(
+        req,
+        WINHTTP_QUERY_CUSTOM,
+        w.as_ptr(),
+        buf.as_mut_ptr() as *mut core::ffi::c_void,
+        &mut len,
+        std::ptr::null_mut(),
+    );
+    if ok == 0 || len < 2 {
+        return None;
+    }
+    let chars = (len / 2) as usize;
+    let end = buf[..chars.min(buf.len())]
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(chars.min(buf.len()));
+    Some(String::from_utf16_lossy(&buf[..end]))
+}
+
+const HEADERS: [&str; 5] = [
+    "Retry-After",
+    "X-RateLimit-Reset-After",
+    "X-RateLimit-Remaining",
+    "X-RateLimit-Scope",
+    "X-RateLimit-Global",
+];
 
 /// Blocking; call from a plain thread. Returns None on transport failure.
 pub fn request(
@@ -134,6 +175,13 @@ pub fn request(
             std::ptr::null_mut(),
         );
 
+        let mut got = Vec::new();
+        for name in HEADERS {
+            if let Some(v) = query_header(req, name) {
+                got.push((name.to_string(), v));
+            }
+        }
+
         let mut out = Vec::new();
         loop {
             if out.len() >= cap {
@@ -156,7 +204,11 @@ pub fn request(
         WinHttpCloseHandle(req);
         WinHttpCloseHandle(conn);
         WinHttpCloseHandle(sess);
-        Some(Resp { status, body: out })
+        Some(Resp {
+            status,
+            headers: got,
+            body: out,
+        })
     }
 }
 

@@ -16,14 +16,33 @@ fn unesc(s: &str) -> String {
             Some('b') => o.push('\x08'),
             Some('f') => o.push('\x0c'),
             Some('u') => {
-                let mut h = String::new();
-                for _ in 0..4 {
-                    if let Some(x) = it.next() {
-                        h.push(x);
+                let hex4 = |it: &mut std::str::Chars| -> Option<u32> {
+                    let mut h = String::new();
+                    for _ in 0..4 {
+                        h.push(it.next()?);
                     }
-                }
-                if let Ok(v) = u32::from_str_radix(&h, 16) {
-                    if let Some(c) = char::from_u32(v) {
+                    u32::from_str_radix(&h, 16).ok()
+                };
+                if let Some(v) = hex4(&mut it) {
+                    if (0xD800..=0xDBFF).contains(&v) {
+                        // high surrogate: need the following \uDC00-\uDFFF
+                        let mut probe = it.clone();
+                        let lo = if probe.next() == Some('\\') && probe.next() == Some('u') {
+                            hex4(&mut probe).filter(|l| (0xDC00..=0xDFFF).contains(l))
+                        } else {
+                            None
+                        };
+                        match lo {
+                            Some(l) => {
+                                it = probe;
+                                let c = 0x10000 + ((v - 0xD800) << 10) + (l - 0xDC00);
+                                if let Some(ch) = char::from_u32(c) {
+                                    o.push(ch);
+                                }
+                            }
+                            None => o.push('\u{FFFD}'),
+                        }
+                    } else if let Some(c) = char::from_u32(v) {
                         o.push(c);
                     }
                 }
@@ -53,6 +72,16 @@ fn raw_field<'a>(obj: &'a str, key: &str) -> Option<&'a str> {
         j += 1;
     }
     None
+}
+
+pub fn num_field(obj: &str, key: &str) -> Option<f64> {
+    let pat = format!("\"{key}\":");
+    let i = obj.find(&pat)? + pat.len();
+    let rest = obj[i..].trim_start();
+    let end = rest
+        .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-' || c == '+' || c == 'e' || c == 'E'))
+        .unwrap_or(rest.len());
+    rest[..end].parse::<f64>().ok()
 }
 
 pub fn str_field(obj: &str, key: &str) -> Option<String> {

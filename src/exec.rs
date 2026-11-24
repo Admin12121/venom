@@ -132,6 +132,8 @@ fn make_job() -> Option<Job> {
     }
 }
 
+// Keeps draining after CAP so the child never sees a closed pipe; extra bytes
+// are dropped and the truncation flag is set.
 fn pump<R: Read + Send + 'static>(mut r: R) -> (Arc<Mutex<(Vec<u8>, bool)>>, std::thread::JoinHandle<()>) {
     let buf = Arc::new(Mutex::new((Vec::new(), false)));
     let b2 = buf.clone();
@@ -142,11 +144,12 @@ fn pump<R: Read + Send + 'static>(mut r: R) -> (Arc<Mutex<(Vec<u8>, bool)>>, std
                 Ok(0) => break,
                 Ok(n) => {
                     let mut g = b2.lock().unwrap();
-                    if g.0.len() < CAP {
+                    let room = CAP.saturating_sub(g.0.len());
+                    if room >= n {
                         g.0.extend_from_slice(&chunk[..n]);
                     } else {
+                        g.0.extend_from_slice(&chunk[..room]);
                         g.1 = true;
-                        break;
                     }
                 }
                 Err(_) => break,
@@ -156,10 +159,10 @@ fn pump<R: Read + Send + 'static>(mut r: R) -> (Arc<Mutex<(Vec<u8>, bool)>>, std
     (buf, h)
 }
 
-/// Run argv, return (exit code, stdout, stderr, timed_out).
-pub fn run_process(argv: &[String]) -> (i32, Vec<u8>, Vec<u8>, bool) {
+/// Run argv, return (exit code, stdout, stderr, timed_out, truncated).
+pub fn run_process(argv: &[String]) -> (i32, Vec<u8>, Vec<u8>, bool, bool) {
     if argv.is_empty() {
-        return (0, Vec::new(), Vec::new(), false);
+        return (0, Vec::new(), Vec::new(), false, false);
     }
     let mut cmd = Command::new(&argv[0]);
     for a in &argv[1..] {
@@ -172,7 +175,7 @@ pub fn run_process(argv: &[String]) -> (i32, Vec<u8>, Vec<u8>, bool) {
 
     let mut child = match cmd.spawn() {
         Ok(c) => c,
-        Err(e) => return (127, Vec::new(), format!("{e}").into_bytes(), false),
+        Err(e) => return (127, Vec::new(), format!("{e}").into_bytes(), false, false),
     };
 
     let job = make_job();
@@ -220,7 +223,7 @@ pub fn run_process(argv: &[String]) -> (i32, Vec<u8>, Vec<u8>, bool) {
     let _ = je.join();
     let so = out.lock().unwrap().clone();
     let se = err.lock().unwrap().clone();
-    (code, so.0, se.0, timed_out)
+    (code, so.0, se.0, timed_out, so.1 || se.1)
 }
 
 fn run_line(line: &str) -> Out {
@@ -228,13 +231,16 @@ fn run_line(line: &str) -> Out {
     if parts.is_empty() {
         return Out::default();
     }
-    let (code, so, se, to) = run_process(&parts);
+    let (code, so, se, to, trunc) = run_process(&parts);
     let mut s = oem_decode(&so);
     if !se.is_empty() {
         if !s.is_empty() && !s.ends_with('\n') {
             s.push('\n');
         }
         s.push_str(&oem_decode(&se));
+    }
+    if trunc {
+        s.push_str("\n[output truncated at 256 KiB]");
     }
     if to {
         s.push_str("\n[timeout: tree killed]");
@@ -248,10 +254,13 @@ fn run_line(line: &str) -> Out {
 pub fn run_shell(line: &str) -> Out {
     let mut v = vec!["cmd".to_string(), "/c".to_string()];
     v.push(line.to_string());
-    let (code, so, se, to) = run_process(&v);
+    let (code, so, se, to, trunc) = run_process(&v);
     let mut s = oem_decode(&so);
     if !se.is_empty() {
         s.push_str(&oem_decode(&se));
+    }
+    if trunc {
+        s.push_str("\n[output truncated at 256 KiB]");
     }
     if to {
         s.push_str("\n[timeout: tree killed]");
@@ -458,170 +467,203 @@ pub fn run(line: &str) -> Out {
     }
 }
 
-fn temp_png(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir();
-    let n: u32 = unsafe { windows::Win32::System::Threading::GetCurrentProcessId() };
-    dir.join(format!("{tag}-{n}.png"))
+// ---------- PNG encoding (RGBA in, PNG out, memory only) ----------
+pub fn encode_png_rgba(rgba: &[u8], w: u32, h: u32) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, w, h);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.set_compression(png::Compression::Fast);
+        let mut wr = enc.write_header().ok()?;
+        wr.write_image_data(rgba).ok()?;
+    }
+    Some(out)
 }
 
+// ---------- screen capture: DIB section, no GDI+ and no temp file ----------
 pub fn screenshot_file() -> Out {
-    let p = temp_png("s");
-    if !capture_screen_png(&p) {
-        return Out::t("screenshot failed");
-    }
-    let b = std::fs::read(&p).unwrap_or_default();
-    let _ = std::fs::remove_file(&p);
-    if b.is_empty() {
-        return Out::t("screenshot failed");
-    }
-    Out {
-        text: String::new(),
-        files: vec![("screen.png".into(), b)],
+    match capture_screen_png() {
+        Some(b) => Out {
+            text: String::new(),
+            files: vec![("screen.png".into(), b)],
+        },
+        None => Out::t("screenshot failed"),
     }
 }
 
 pub fn cam_file() -> Out {
-    let p = temp_png("c");
-    let ok = matches!(crate::cam::capture_camera(&p), Ok(true));
-    if !ok {
-        return Out::t("camera capture failed");
-    }
-    std::thread::sleep(Duration::from_millis(150));
-    let b = std::fs::read(&p).unwrap_or_default();
-    let _ = std::fs::remove_file(&p);
-    if b.is_empty() {
-        return Out::t("camera capture failed");
-    }
-    Out {
-        text: String::new(),
-        files: vec![("cam.png".into(), b)],
+    match crate::cam::capture_camera_png() {
+        Some(b) => Out {
+            text: String::new(),
+            files: vec![("cam.png".into(), b)],
+        },
+        None => Out::t("camera capture failed"),
     }
 }
 
-// ---------- GDI screen capture ----------
-pub fn capture_screen_png(path: &std::path::Path) -> bool {
-    use std::ffi::c_void;
-    use std::os::windows::ffi::OsStrExt;
+const SRCCOPY: u32 = 0x00CC0020;
+const DIB_RGB_COLORS: u32 = 0;
 
-    type HDC = *mut c_void;
-    type HBITMAP = *mut c_void;
-    type HWND = *mut c_void;
-    type HGDIOBJ = *mut c_void;
+#[repr(C)]
+struct BITMAPINFOHEADER {
+    size: u32,
+    width: i32,
+    height: i32,
+    planes: u16,
+    bit_count: u16,
+    compression: u32,
+    size_image: u32,
+    xppm: i32,
+    yppm: i32,
+    clr_used: u32,
+    clr_important: u32,
+}
+#[repr(C)]
+struct BITMAPINFO {
+    header: BITMAPINFOHEADER,
+    colors: [u32; 1],
+}
 
-    const SRCCOPY: u32 = 0x00CC0020;
+extern "system" {
+    fn GetDesktopWindow() -> isize;
+    fn GetWindowDC(hwnd: isize) -> isize;
+    fn ReleaseDC(hwnd: isize, hdc: isize) -> i32;
+    fn GetSystemMetrics(index: i32) -> i32;
+}
+extern "system" {
+    fn CreateCompatibleDC(hdc: isize) -> isize;
+    fn DeleteDC(hdc: isize) -> i32;
+    fn SelectObject(hdc: isize, obj: isize) -> isize;
+    fn DeleteObject(obj: isize) -> i32;
+    fn BitBlt(dst: isize, x: i32, y: i32, w: i32, h: i32, src: isize, sx: i32, sy: i32, rop: u32) -> i32;
+    fn CreateDIBSection(hdc: isize, bmi: *const BITMAPINFO, usage: u32, bits: *mut *mut core::ffi::c_void, section: isize, offset: u32) -> isize;
+}
 
-    #[link(name = "user32")]
-    extern "system" {
-        fn GetDesktopWindow() -> HWND;
-        fn GetWindowDC(hWnd: HWND) -> HDC;
-        fn ReleaseDC(hWnd: HWND, hDC: HDC) -> i32;
-        fn GetSystemMetrics(nIndex: i32) -> i32;
-    }
-    #[link(name = "gdi32")]
-    extern "system" {
-        fn CreateCompatibleDC(hdc: HDC) -> HDC;
-        fn CreateCompatibleBitmap(hdc: HDC, cx: i32, cy: i32) -> HBITMAP;
-        fn SelectObject(hdc: HDC, h: HGDIOBJ) -> HGDIOBJ;
-        fn BitBlt(hdcDest: HDC, xDest: i32, yDest: i32, w: i32, h: i32, hdcSrc: HDC, xSrc: i32, ySrc: i32, rop: u32) -> i32;
-        fn DeleteObject(h: HGDIOBJ) -> i32;
-        fn DeleteDC(hdc: HDC) -> i32;
-    }
-
-    #[link(name = "gdiplus")]
-    extern "system" {
-        fn GdiplusStartup(token: *mut usize, input: *const GdiplusStartupInput, output: *mut c_void) -> i32;
-        fn GdiplusShutdown(token: usize);
-        fn GdipCreateBitmapFromHBITMAP(hbm: HBITMAP, hpal: *mut c_void, bitmap: *mut *mut c_void) -> i32;
-        fn GdipDisposeImage(image: *mut c_void) -> i32;
-        fn GdipSaveImageToFile(image: *mut c_void, filename: *const u16, clsid: *const CLSID, params: *const c_void) -> i32;
-    }
-
-    #[repr(C)]
-    struct GdiplusStartupInput {
-        version: u32,
-        callback: *mut c_void,
-        suppress_bg: i32,
-        suppress_ext: i32,
-    }
-    #[repr(C)]
-    struct CLSID {
-        d1: u32,
-        d2: u16,
-        d3: u16,
-        d4: [u8; 8],
-    }
-
+pub fn capture_screen_png() -> Option<Vec<u8>> {
     unsafe {
         let w = GetSystemMetrics(0);
         let h = GetSystemMetrics(1);
         if w <= 0 || h <= 0 {
-            return false;
+            return None;
         }
+        let len = (w as usize) * (h as usize) * 4;
         let hwnd = GetDesktopWindow();
         let screen = GetWindowDC(hwnd);
-        if screen.is_null() {
-            return false;
+        if screen == 0 {
+            return None;
         }
         let mem = CreateCompatibleDC(screen);
-        if mem.is_null() {
+        if mem == 0 {
             ReleaseDC(hwnd, screen);
-            return false;
+            return None;
         }
-        let bmp = CreateCompatibleBitmap(screen, w, h);
-        if bmp.is_null() {
+        // top-down 32bpp DIB: bits points at raw BGRA rows
+        let bmi = BITMAPINFO {
+            header: BITMAPINFOHEADER {
+                size: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                width: w,
+                height: -h,
+                planes: 1,
+                bit_count: 32,
+                compression: 0,
+                size_image: len as u32,
+                xppm: 0,
+                yppm: 0,
+                clr_used: 0,
+                clr_important: 0,
+            },
+            colors: [0],
+        };
+        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+        let bmp = CreateDIBSection(mem, &bmi, DIB_RGB_COLORS, &mut bits, 0, 0);
+        if bmp == 0 || bits.is_null() {
             DeleteDC(mem);
             ReleaseDC(hwnd, screen);
-            return false;
+            return None;
         }
-        let old = SelectObject(mem, bmp as HGDIOBJ);
-        if old.is_null() {
-            DeleteObject(bmp as HGDIOBJ);
-            DeleteDC(mem);
-            ReleaseDC(hwnd, screen);
-            return false;
-        }
-        if BitBlt(mem, 0, 0, w, h, screen, 0, 0, SRCCOPY) == 0 {
-            SelectObject(mem, old);
-            DeleteObject(bmp as HGDIOBJ);
-            DeleteDC(mem);
-            ReleaseDC(hwnd, screen);
-            return false;
-        }
+        let old = SelectObject(mem, bmp);
+        let blit = BitBlt(mem, 0, 0, w, h, screen, 0, 0, SRCCOPY);
         SelectObject(mem, old);
+        let mut px = std::slice::from_raw_parts(bits as *const u8, len).to_vec();
+        DeleteObject(bmp);
         DeleteDC(mem);
         ReleaseDC(hwnd, screen);
-
-        let mut token = 0usize;
-        let input = GdiplusStartupInput {
-            version: 1,
-            callback: std::ptr::null_mut(),
-            suppress_bg: 0,
-            suppress_ext: 0,
-        };
-        if GdiplusStartup(&mut token, &input, std::ptr::null_mut()) != 0 {
-            DeleteObject(bmp as HGDIOBJ);
-            return false;
+        if blit == 0 {
+            return None;
         }
-        let mut img: *mut c_void = std::ptr::null_mut();
-        let st = GdipCreateBitmapFromHBITMAP(bmp, std::ptr::null_mut(), &mut img);
-        DeleteObject(bmp as HGDIOBJ);
-        if st != 0 || img.is_null() {
-            GdiplusShutdown(token);
-            return false;
+        for p in px.chunks_exact_mut(4) {
+            p.swap(0, 2);
+            p[3] = 255;
         }
-        let clsid = CLSID {
-            d1: 0x557CF406,
-            d2: 0x1A04,
-            d3: 0x11D3,
-            d4: [0x9A, 0x73, 0x00, 0x00, 0xF8, 0x1E, 0xF3, 0x2E],
-        };
-        let wide: Vec<u16> = std::ffi::OsStr::new(path.as_os_str())
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
-        let st = GdipSaveImageToFile(img, wide.as_ptr(), &clsid, std::ptr::null());
-        let _ = GdipDisposeImage(img);
-        GdiplusShutdown(token);
-        st == 0
+        encode_png_rgba(&px, w as u32, h as u32)
     }
+}
+
+// ---------- SHA-256 (for update verification) ----------
+const K256: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+pub fn sha256_hex(data: &[u8]) -> String {
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+    let mut msg = data.to_vec();
+    let bits = (data.len() as u64) * 8;
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bits.to_be_bytes());
+
+    for block in msg.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([block[i * 4], block[i * 4 + 1], block[i * 4 + 2], block[i * 4 + 3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh) =
+            (h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K256[i]).wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }
+    let mut out = String::with_capacity(64);
+    for v in h {
+        out.push_str(&format!("{v:08x}"));
+    }
+    out
 }
