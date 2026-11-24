@@ -43,6 +43,11 @@ pub fn parse_cmdline(s: &str) -> Vec<String> {
     v
 }
 pub fn run_cmd(line: &str) -> Out {
+    // /c is supplied below; tolerate a user who typed it anyway
+    let line = line
+        .strip_prefix("/c ")
+        .or_else(|| line.strip_prefix("/C "))
+        .unwrap_or(line);
     let mut v = vec!["cmd".to_string(), "/c".to_string()];
     v.push(line.to_string());
     let (code, so, se, to, trunc) = run_process(&v);

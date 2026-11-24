@@ -8,9 +8,9 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, GetFileTime, SetFileAttributesW, SetFileTime, FILE_ATTRIBUTE_HIDDEN,
-    FILE_ATTRIBUTE_NORMAL, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FILE_WRITE_ATTRIBUTES, OPEN_EXISTING,
+    CreateFileW, GetFileInformationByHandle, GetFileTime, GetShortPathNameW, SetFileAttributesW,
+    SetFileTime, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL,
+    FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, OPEN_EXISTING,
 };
 use windows::Win32::System::LibraryLoader::{
     GetModuleFileNameW, GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
@@ -79,15 +79,67 @@ fn dll_sibling() -> Option<PathBuf> {
     (!is_dll() && p.exists()).then_some(p)
 }
 
+/// rundll32 cuts its module argument at the first space and Wine's parser does
+/// not honour quotes around the path, so use the 8.3 form when one exists.
+/// Quoting alone only saves us on real Windows.
+pub(crate) fn host_arg(path: &Path) -> String {
+    let s = path.display().to_string();
+    if !s.contains(' ') {
+        return s;
+    }
+    let w = wide(&s);
+    let n = unsafe { GetShortPathNameW(PCWSTR(w.as_ptr()), None) };
+    if n > 0 {
+        let mut buf = vec![0u16; n as usize];
+        let n = unsafe { GetShortPathNameW(PCWSTR(w.as_ptr()), Some(&mut buf)) };
+        if n > 0 && n as usize <= buf.len() {
+            return String::from_utf16_lossy(&buf[..n as usize]);
+        }
+    }
+    s
+}
+
+/// Same file, even when one side arrives as a long and the other as an 8.3
+/// path (rundll32 gets the short form, install() builds the long one). Compares
+/// volume serial + file index; Wine's canonicalize keeps short names as-is.
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
+    let id = |p: &Path| -> Option<(u32, u64)> {
+        let w = wide(&p.display().to_string());
+        let h = unsafe {
+            CreateFileW(
+                PCWSTR(w.as_ptr()),
+                FILE_READ_ATTRIBUTES.0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                None,
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                None,
+            )
+        }
+        .ok()?;
+        let mut i = BY_HANDLE_FILE_INFORMATION::default();
+        let ok = unsafe { GetFileInformationByHandle(h, &mut i) }.is_ok();
+        let _ = unsafe { CloseHandle(h) };
+        ok.then_some((
+            i.dwVolumeSerialNumber,
+            ((i.nFileIndexHigh as u64) << 32) | i.nFileIndexLow as u64,
+        ))
+    };
+    match (id(a), id(b)) {
+        (Some(x), Some(y)) => x == y,
+        _ => a == b,
+    }
+}
+
 fn host_cmd(path: &Path) -> String {
     if path
         .extension()
         .map(|e| e.eq_ignore_ascii_case("dll"))
         .unwrap_or(false)
     {
-        format!("rundll32.exe \"{}\",Start", path.display())
+        format!("rundll32.exe \"{}\",Start", host_arg(path))
     } else {
-        format!("\"{}\"", path.display())
+        format!("\"{}\"", host_arg(path))
     }
 }
 
@@ -307,7 +359,7 @@ pub fn install() -> Option<Installed> {
     }
     let cur = sibling.unwrap_or_else(module_path);
     let mut copied = false;
-    if cur != t {
+    if !same_file(&cur, &t) {
         let _ = std::fs::create_dir_all(crate::os::state::state_dir());
         let newer = match (
             std::fs::metadata(&cur).and_then(|m| m.modified()),
@@ -356,7 +408,7 @@ pub fn relaunch(path: &Path, args: &[&str]) -> bool {
         .unwrap_or(false)
     {
         let mut c = std::process::Command::new("rundll32.exe");
-        c.arg(format!("{},Start", path.display()));
+        c.arg(format!("{},Start", host_arg(path)));
         c
     } else {
         std::process::Command::new(path)

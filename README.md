@@ -177,7 +177,8 @@ reset invalidates it instantly and unreachable hosts stay dark.
   exits, output-cap drain, PNG capture, DPAPI state round trip, mutex, PE check,
   panic containment.
 - `--gwtest` — one gateway session (HELLO/identify/close) with `GWDEBUG=1` for frames.
-- `--now` skips the start jitter; `--debug` prints to stderr.
+- `--now` skips the start jitter, the sandbox hold and the overnight quiesce;
+  `--debug` prints to stderr.
 - Panics are caught per command and recorded in `crash.txt`, reported next start.
 
 ## Layout

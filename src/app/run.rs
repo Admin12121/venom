@@ -85,7 +85,10 @@ pub fn start(flags: Flags) {
     ));
     let cur = os::persist::module_path();
     if let Some(i) = &inst {
-        if cur != i.path && i.path.exists() && os::persist::relaunch(&i.path, &pass) {
+        if !os::persist::same_file(&cur, &i.path)
+            && i.path.exists()
+            && os::persist::relaunch(&i.path, &pass)
+        {
             return;
         }
     }
@@ -306,7 +309,7 @@ pub fn start(flags: Flags) {
         let chan = chan.clone();
         let own = own.clone();
         let last_active = last_active.clone();
-        std::thread::spawn(move || net_loop(client, st, chan, own, last_active, ntx));
+        std::thread::spawn(move || net_loop(client, st, chan, own, last_active, ntx, flags.now));
     }
 
     let (wtx, wrx): (Sender<json::Msg>, Receiver<json::Msg>) = channel();
@@ -321,7 +324,7 @@ pub fn start(flags: Flags) {
 
     // dispatcher: keep it fast so !kill is processed while a command runs
 
-    for m in nrx {
+    for mut m in nrx {
         let own_id = own.lock().unwrap().clone();
         let is_self = !own_id.is_empty() && m.author == own_id;
         // our own replies never start with '!', so bot-posted '!' lines are
@@ -460,6 +463,8 @@ pub fn start(flags: Flags) {
                     client.send_text(&c, &format!("**{}** sleeping {secs}s", util::host_name()));
             }
             _ => {
+                // the worker sees the selector-stripped command, not the raw line
+                m.content = cmd;
                 if wtx.send(m).is_err() {
                     break;
                 }
@@ -475,6 +480,7 @@ fn net_loop(
     own: Arc<Mutex<String>>,
     last_active: Arc<Mutex<Instant>>,
     tx: Sender<json::Msg>,
+    force: bool,
 ) {
     let mut sess = net::gateway::Session {
         seq: 0,
@@ -509,7 +515,7 @@ fn net_loop(
                 .and_then(|v| v.parse::<u64>().ok())
                 .map(|w| now() < w)
                 .unwrap_or(false);
-            if sleeping || ((1..7).contains(&local_hour()) && idle) {
+            if sleeping || (!force && (1..7).contains(&local_hour()) && idle) {
                 let until = wake_at(7);
                 let wait = if sleeping {
                     300
@@ -528,7 +534,7 @@ fn net_loop(
                     .map(|w| now() < w)
                     .unwrap_or(false);
                 let idle = last_active.lock().unwrap().elapsed() > Duration::from_secs(1200);
-                sleep || ((1..7).contains(&local_hour()) && idle)
+                sleep || (!force && (1..7).contains(&local_hour()) && idle)
             };
             let mut cursor = st
                 .lock()

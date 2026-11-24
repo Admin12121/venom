@@ -158,6 +158,21 @@ pub fn run() -> i32 {
     let m2 = os::persist::mutex().map(|(_, e)| e);
     ok &= check("mutex second instance blocks", matches!(m2, Some(true)));
 
+    // rundll32 must never receive a space: the arg has to come back short
+    let spaced = os::state::state_dir().join("host arg test.dll");
+    let _ = std::fs::create_dir_all(os::state::state_dir());
+    let _ = std::fs::copy(os::persist::module_path(), &spaced);
+    let arg = os::persist::host_arg(&spaced);
+    ok &= check(
+        &format!("persist: rundll32 arg has no spaces ({arg})"),
+        !arg.contains(' '),
+    );
+    ok &= check(
+        "persist: short and long path identify one file",
+        os::persist::same_file(&spaced, &std::path::PathBuf::from(&arg)),
+    );
+    let _ = std::fs::remove_file(&spaced);
+
     ok &= check("valid PE rejects text", !valid_pe(b"not a pe"));
     let mut fake = vec![0u8; 0x400];
     fake[0] = b'M';
@@ -177,7 +192,10 @@ pub fn run() -> i32 {
         let out = os::state::state_dir().join("ppid.txt");
         let _ = std::fs::remove_file(&out);
         let mut argv: Vec<String> = if os::persist::is_dll() {
-            vec!["rundll32.exe".into(), format!("{},Start", me.display())]
+            vec![
+                "rundll32.exe".into(),
+                format!("{},Start", os::persist::host_arg(&me)),
+            ]
         } else {
             vec![me.display().to_string()]
         };
