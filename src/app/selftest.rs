@@ -252,6 +252,16 @@ pub fn run() -> i32 {
         "shell: env expansion",
         !envd.text.trim().is_empty() && envd.text.trim() != "%COMPUTERNAME%",
     );
+    let seq = cmd::run_shell("pwd; pwd");
+    ok &= check(
+        "shell: sequenced output is separated",
+        seq.text.lines().filter(|l| !l.trim().is_empty()).count() >= 2,
+    );
+    let uni = cmd::run_shell("ifconfig");
+    ok &= check(
+        "shell: ifconfig aliases ipconfig",
+        !uni.text.contains("not found"),
+    );
     let _ = std::fs::remove_file(&f);
 
     let ev = os::evasion::apply_all();

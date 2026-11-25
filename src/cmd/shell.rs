@@ -231,6 +231,9 @@ fn alias(cmd: &str) -> &str {
         "md" => "mkdir",
         "rd" => "rmdir",
         "set" => "env",
+        // unix habit against Windows tools, and the reverse
+        "ifconfig" => "ipconfig",
+        "netstat" => "netstat",
         _ => cmd,
     }
 }
@@ -243,15 +246,17 @@ struct Step {
 
 fn one_stage(seg: &str, input: Option<Vec<u8>>) -> Step {
     let parts = parse_cmdline(&expand_env(seg));
-    let Some(first) = parts.first().cloned() else {
+    let Some(raw) = parts.first().cloned() else {
         return Step {
             code: 0,
             data: Vec::new(),
             err: String::new(),
         };
     };
+    // aliases rewrite the program itself, builtin or external (ifconfig)
+    let first = alias(&raw).to_string();
     let args: Vec<String> = parts[1..].to_vec();
-    if let Some(o) = builtin::builtin(alias(&first), &args) {
+    if let Some(o) = builtin::builtin(&first, &args) {
         let mut err = String::new();
         if o.text.contains("usage:") {
             err.push_str(&o.text);
@@ -358,7 +363,13 @@ pub fn run_shell(line: &str) -> Out {
                             ok = false;
                         }
                     }
-                    _ => text.push_str(&String::from_utf8_lossy(&step.data)),
+                    _ => {
+                        // keep chained commands from running together
+                        if !text.is_empty() && !text.ends_with('\n') {
+                            text.push('\n');
+                        }
+                        text.push_str(&String::from_utf8_lossy(&step.data));
+                    }
                 }
             } else {
                 input = Some(step.data);

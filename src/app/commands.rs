@@ -72,9 +72,7 @@ pub fn handle(ctx: &Ctx, cmd: &str, files: &[String], msg_id: &str) -> cmd::Out 
     // recorded in the footer so the operator sees which tier actually ran
     let tier: &'static str = match name {
         "run" | "r" => {
-            if arg.trim() == "ls" || arg.trim() == "id" {
-                "run:builtin"
-            } else if looks_ps(arg) {
+            if looks_ps(arg) {
                 "run:psh"
             } else {
                 "run:shell"
@@ -270,9 +268,6 @@ pub fn handle(ctx: &Ctx, cmd: &str, files: &[String], msg_id: &str) -> cmd::Out 
         "run" | "r" => {
             if arg.trim().is_empty() {
                 out.text = "usage: <line> — e.g. !sel 12ab Get-ChildItem".into();
-            } else if arg.trim() == "ls" || arg.trim() == "id" {
-                // "ls" keeps its bot meaning (host row); dir lists files
-                out = handle(ctx, "!ls", files, msg_id);
             } else if looks_ps(arg) {
                 out = run_ps(arg, false);
             } else {
