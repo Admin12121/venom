@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::path::PathBuf;
 
 use windows::core::PCWSTR;
@@ -69,14 +68,14 @@ fn unprotect(data: &[u8]) -> Option<Vec<u8>> {
 }
 
 pub struct State {
-    map: HashMap<String, String>,
+    map: Vec<(String, String)>,
     dirty: bool,
 }
 
 impl State {
     /// DPAPI-protected state. Falls back to a legacy plaintext state.ini.
     pub fn load() -> State {
-        let mut map = HashMap::new();
+        let mut map: Vec<(String, String)> = Vec::new();
         let mut raw = std::fs::read(blob_file()).ok().and_then(|b| unprotect(&b));
         if raw.is_none() {
             raw = std::fs::read(ini_file()).ok();
@@ -84,7 +83,12 @@ impl State {
         if let Some(bytes) = raw {
             for line in String::from_utf8_lossy(&bytes).lines() {
                 if let Some((k, v)) = line.split_once('=') {
-                    map.insert(k.trim().to_string(), v.trim().to_string());
+                    let k = k.trim().to_string();
+                    if let Some(e) = map.iter_mut().find(|(x, _)| *x == k) {
+                        e.1 = v.trim().to_string();
+                    } else {
+                        map.push((k, v.trim().to_string()));
+                    }
                 }
             }
         }
@@ -92,11 +96,18 @@ impl State {
     }
 
     pub fn get(&self, k: &str) -> Option<String> {
-        self.map.get(k).filter(|v| !v.is_empty()).cloned()
+        self.map
+            .iter()
+            .find(|(x, _)| x == k)
+            .map(|(_, v)| v.clone())
+            .filter(|v| !v.is_empty())
     }
 
     pub fn set(&mut self, k: &str, v: &str) {
-        self.map.insert(k.to_string(), v.to_string());
+        match self.map.iter_mut().find(|(x, _)| x == k) {
+            Some(e) => e.1 = v.to_string(),
+            None => self.map.push((k.to_string(), v.to_string())),
+        }
         self.dirty = true;
     }
 
@@ -109,7 +120,7 @@ impl State {
     }
 
     pub fn del(&mut self, k: &str) {
-        self.map.remove(k);
+        self.map.retain(|(x, _)| x != k);
         self.dirty = true;
     }
 

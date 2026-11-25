@@ -27,6 +27,12 @@ The XOR key and the update HMAC key are generated per build; pin them with
 `BUILD_KEY=<32 hex>` if you need reproducible output. `res/app.rc` supplies a
 version resource and icon (skipped quietly when `windres` is missing).
 
+Size: the default release is ~685 KB (exe) / ~1.7 MB (DLL) with `opt-level=z`,
+fat LTO, one codegen unit and stripped symbols. `./scripts/build-small.sh` trades
+panic containment for size (`panic=abort`, ~610 KB/1.6 MB) and UPX-packs when
+available (~290 KB/610 KB); UPX is a heuristic AV trigger, unpacked builds are
+quieter.
+
 Sign the result with `./scripts/sign.ps1` or Azure Trusted Signing. Signing is
 the only durable fix for Defender/SmartScreen; nothing here replaces it.
 

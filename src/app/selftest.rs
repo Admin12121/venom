@@ -119,6 +119,22 @@ pub fn run() -> i32 {
         trunc && big.len() >= 256 * 1024,
     );
 
+    // encoder validity on a 4x4 RGBA image, checked structurally and by a
+    // real decoder in CI if present
+    let px: Vec<u8> = vec![200u8; (4 * 4 + 1) * 4];
+    match cmd::png::encode_png_rgba(&px, 4, 4) {
+        Some(p) => {
+            let sig = p.starts_with(&[0x89, b'P', b'N', b'G']);
+            let end = p.windows(4).any(|w| w == b"IEND");
+            ok &= check(
+                &format!("png: encoder emits a complete PNG ({} B)", p.len()),
+                sig && end && p.len() > 8,
+            );
+            let _ = std::fs::write(os::state::state_dir().join("pngtest.png"), &p);
+        }
+        None => ok &= check("png: encoder emits a complete PNG", false),
+    }
+
     match cmd::png::capture_screen_png() {
         Some(p) => {
             ok &= check(

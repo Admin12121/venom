@@ -1,17 +1,79 @@
-//! Screen capture: DIB section, PNG in memory, no GDI+, no temp file.
+//! Screen capture: DIB section, PNG written by hand (stored deflate), no GDI+,
+//! no temp file, no compression crate.
 
 use super::Out;
 
-pub fn encode_png_rgba(rgba: &[u8], w: u32, h: u32) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    {
-        let mut enc = png::Encoder::new(&mut out, w, h);
-        enc.set_color(png::ColorType::Rgba);
-        enc.set_depth(png::BitDepth::Eight);
-        enc.set_compression(png::Compression::Fast);
-        let mut wr = enc.write_header().ok()?;
-        wr.write_image_data(rgba).ok()?;
+fn crc32(data: &[u8]) -> u32 {
+    let mut c = 0xFFFF_FFFFu32;
+    for &b in data {
+        c ^= b as u32;
+        for _ in 0..8 {
+            c = if c & 1 != 0 {
+                (c >> 1) ^ 0xEDB8_8320
+            } else {
+                c >> 1
+            };
+        }
     }
+    !c
+}
+
+fn adler32(data: &[u8]) -> u32 {
+    let (mut a, mut b) = (1u32, 0u32);
+    for &x in data {
+        a = (a + x as u32) % 65521;
+        b = (b + a) % 65521;
+    }
+    (b << 16) | a
+}
+
+fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    let mut body = Vec::with_capacity(4 + data.len());
+    body.extend_from_slice(kind);
+    body.extend_from_slice(data);
+    out.extend_from_slice(&body);
+    out.extend_from_slice(&crc32(&body).to_be_bytes());
+}
+
+/// Minimal PNG: 8-bit RGBA, filter 0 per row, stored (uncompressed) deflate.
+/// Bigger on the wire than a compressed one, but removes png/flate2/miniz.
+pub fn encode_png_rgba(rgba: &[u8], w: u32, h: u32) -> Option<Vec<u8>> {
+    let row = (w as usize).checked_mul(4)?.checked_add(1)?;
+    if rgba.len() < row.checked_mul(h as usize)? {
+        return None;
+    }
+    let mut raw = Vec::with_capacity(row * h as usize);
+    let stride = w as usize * 4;
+    for y in 0..h as usize {
+        raw.push(0);
+        raw.extend_from_slice(&rgba[y * stride..(y + 1) * stride]);
+    }
+    let mut z = vec![0x78, 0x01];
+    let mut left = &raw[..];
+    loop {
+        let take = left.len().min(65535);
+        let final_block = take == left.len();
+        z.push(if final_block { 1 } else { 0 });
+        z.extend_from_slice(&(take as u16).to_le_bytes());
+        z.extend_from_slice(&(!(take as u16)).to_le_bytes());
+        z.extend_from_slice(&left[..take]);
+        left = &left[take..];
+        if final_block {
+            break;
+        }
+    }
+    z.extend_from_slice(&adler32(&raw).to_be_bytes());
+
+    let mut out = Vec::with_capacity(z.len() + 64);
+    out.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&w.to_be_bytes());
+    ihdr.extend_from_slice(&h.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+    chunk(&mut out, b"IHDR", &ihdr);
+    chunk(&mut out, b"IDAT", &z);
+    chunk(&mut out, b"IEND", &[]);
     Some(out)
 }
 
