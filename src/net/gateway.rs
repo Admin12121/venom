@@ -218,6 +218,7 @@ pub fn run(
     tx: &std::sync::mpsc::Sender<Msg>,
     quiet: &dyn Fn() -> bool,
     cursor: &mut String,
+    own: &std::sync::Arc<std::sync::Mutex<String>>,
 ) -> End {
     let Some(ws) = Ws::connect() else {
         return End::Retry;
@@ -373,6 +374,7 @@ pub fn run(
                             if let Some(d) = json::obj_field(&text, "d") {
                                 if let Some(u) = json::obj_field(d, "user") {
                                     sess.own = json::str_field(u, "id").unwrap_or_default();
+                                    *own.lock().unwrap() = sess.own.clone();
                                 }
                                 sess.sid = json::str_field(d, "session_id").unwrap_or_default();
                             }

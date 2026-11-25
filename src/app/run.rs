@@ -8,7 +8,8 @@ use crate::json;
 use crate::net;
 use crate::os;
 
-use super::commands::handle;
+use super::commands::{handle, known as handle_known};
+use super::target;
 use super::util::{self, chan_name, dbg, jitter, local_hour, now, wake_at};
 use super::Flags;
 
@@ -230,9 +231,10 @@ pub fn start(flags: Flags) {
         .unwrap_or_else(os::config::guild);
     let mut name = st.lock().unwrap().get("name").unwrap_or_else(chan_name);
     if st.lock().unwrap().get("node").is_none() {
-        if let Some(tok) = name.rsplit('-').next().map(|t| t.to_string()) {
-            st.lock().unwrap().set("node", &tok);
-        }
+        // stable 4-hex device id, independent of the channel name
+        let id = format!("{:04x}", util::rand_u32() & 0xffff);
+        st.lock().unwrap().set("node", &id);
+        st.lock().unwrap().flush();
     }
     let mut have = String::new();
     let mut how = "";
@@ -359,7 +361,10 @@ pub fn start(flags: Flags) {
         let is_self = !own_id.is_empty() && m.author == own_id;
         // our own replies never start with '!', so bot-posted '!' lines are
         // commands: a token holder (or a lost user account) can still drive us
-        if is_self && !m.content.trim_start().starts_with('!') {
+        // our own answer cards are not commands; a bare typed line is
+        let t = m.content.trim_start();
+        let card = t.starts_with("**") || t.starts_with("-#") || m.content.contains("```");
+        if is_self && !t.starts_with('!') && card {
             continue;
         }
         // selectors gate everything, so any channel in the guild is listened to
@@ -392,64 +397,179 @@ pub fn start(flags: Flags) {
                 break;
             }
         }
-        let mut cmd = raw.trim().to_string();
-        if !cmd.starts_with('!') {
-            continue; // strict grammar: plain chat does nothing
-        }
-        // selector: !all, !ls, !sel <ids>, !host <substr>, then the command.
-        // `!all !status`, `!all status` and `!sel a,b shell dir` all parse.
-        let node = st.lock().unwrap().get("node").unwrap_or_default();
-        let host = util::host_name().to_ascii_lowercase();
-        let (token, after) = cmd.split_once(' ').unwrap_or((cmd.as_str(), ""));
-        let mut tail = String::new();
-        let addressed = match token {
-            "!all" => {
-                tail = after.trim_start().to_string();
-                true
-            }
-            "!ls" => {
-                tail = "ls".into();
-                true
-            }
-            "!sel" | "!host" => {
-                // accept <node>, `node`, "node" — brackets are typing habits
-                let clean = |v: &str| {
-                    v.trim()
-                        .trim_matches(|c| matches!(c, '<' | '>' | '`' | '"' | '\''))
-                        .to_string()
-                };
-                let (arg, rest) = after.split_once(' ').unwrap_or((after, ""));
-                let hit = if token == "!sel" {
-                    arg.split([',', ' ']).any(|v| {
-                        let v = clean(v);
-                        !v.is_empty() && (v == node || v.eq_ignore_ascii_case(&host))
-                    })
-                } else {
-                    let want = clean(arg).to_ascii_lowercase();
-                    !want.is_empty() && host.contains(&want)
-                };
-                if hit {
-                    tail = rest.trim_start().to_string();
-                }
-                hit
-            }
-            _ => false,
+        let text = raw.trim().to_string();
+        let explicit_cmd = text.starts_with('!');
+        // identity and focus (15 idle minutes)
+        let (me, focus, groups) = {
+            let s = st.lock().unwrap();
+            let me = target::Me {
+                node: s.get("node").unwrap_or_default(),
+                tag: s.get("tag").unwrap_or_default(),
+                host: util::host_name().to_ascii_lowercase(),
+                user: cmd::user_name().to_ascii_lowercase(),
+            };
+            let focus = s.get("focus").filter(|_| {
+                s.get("focus_ts")
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .map(|t| util::now().saturating_sub(t) < 900)
+                    .unwrap_or(false)
+            });
+            (me, focus, s.prefixed("grp_"))
         };
-        if !addressed {
-            continue;
+        if !explicit_cmd && focus.is_none() {
+            continue; // plain chat only matters under focus
         }
-        // an explicit "!cmd" keeps its tier; a bare tail goes through !run,
-        // which picks builtin, shell or PowerShell itself
-        let explicit = tail.starts_with('!');
-        let tail = tail.strip_prefix('!').unwrap_or(&tail).trim().to_string();
-        if tail.is_empty() {
-            continue;
-        }
-        cmd = if explicit {
-            format!("!{tail}")
+        let mut targets: Option<String> = None;
+        let mut body = String::new();
+        let mut focus_only = false;
+        let mut dry = false;
+        let (token, after) = text.split_once(' ').unwrap_or((text.as_str(), ""));
+        if token == "!on" {
+            let a = after.trim();
+            if a.is_empty() {
+                continue;
+            }
+            let (t, rest) = a.split_once(' ').unwrap_or((a, ""));
+            targets = Some(t.to_string());
+            let rest = rest.trim();
+            if rest.is_empty() {
+                focus_only = true;
+            } else if rest == "--dry" || rest.starts_with("--dry ") {
+                dry = true;
+                body = rest.trim_start_matches("--dry").trim().to_string();
+            } else {
+                body = rest.to_string();
+            }
+        } else if token == "!all" || token == "!sel" || token == "!host" {
+            // legacy selectors, kept for one version
+            let clean = |v: &str| {
+                v.trim()
+                    .trim_matches(|c| matches!(c, '<' | '>' | '`' | '"' | '\''))
+                    .to_string()
+            };
+            let (arg, rest) = after.split_once(' ').unwrap_or((after, ""));
+            targets = Some(if token == "!host" {
+                format!("*{}*", clean(arg))
+            } else {
+                clean(arg)
+            });
+            body = rest.trim().to_string();
         } else {
-            format!("!run {tail}")
+            body = text.clone();
+        }
+        if body.is_empty() && targets.is_none() {
+            continue;
+        }
+        let (name, bare) = if focus_only {
+            ("on".to_string(), false)
+        } else if let Some(rest) = body.strip_prefix('!') {
+            (rest.split(' ').next().unwrap_or("").to_string(), false)
+        } else {
+            let first = body.split(' ').next().unwrap_or("");
+            if handle_known(first) {
+                (first.to_string(), false)
+            } else {
+                ("run".to_string(), true)
+            }
         };
+        let resolved = match (&targets, &focus) {
+            (Some(t), _) => target::resolve(t, &me, &groups),
+            (None, Some(f)) => target::resolve(f, &me, &groups),
+            (None, None) => None,
+        };
+        if let Some(t) = &targets {
+            let mut s = st.lock().unwrap();
+            s.set("grp_last", t);
+            s.flush();
+        }
+        // fleet commands answer everywhere, local ones only where addressed,
+        // target commands fall back to self when nothing is selected
+        let fleet = matches!(
+            name.as_str(),
+            "agents" | "a" | "group" | "tag" | "log" | "inspect" | "off" | "ls" | "id"
+        );
+        let (hit, pos) = if fleet || (targets.is_none() && focus.is_none()) {
+            (true, None)
+        } else {
+            match resolved {
+                Some(h) => (true, Some(h)),
+                None => (false, None),
+            }
+        };
+        if !hit {
+            continue;
+        }
+        // destructive fan-out needs the bang
+        let destructive = matches!(
+            name.as_str(),
+            "exit" | "kill" | "sleep" | "wake" | "rollback"
+        ) || (name == "set"
+            && matches!(
+                body.split_whitespace().nth(1).unwrap_or(""),
+                "token" | "chan" | "guild"
+            ));
+        if let Some(h) = &pos {
+            if h.plain_all && destructive {
+                let c = if m.chan.is_empty() {
+                    chan.lock().unwrap().clone()
+                } else {
+                    m.chan.clone()
+                };
+                let clean = body.trim_end().trim_end_matches("all!").trim_end();
+                let _ = client.send_reply(
+                    &c,
+                    &m.id,
+                    &format!(
+                        "**{}**\n> err: all is a fan-out — send `!on all! {clean}`",
+                        util::host_name()
+                    ),
+                );
+                continue;
+            }
+        }
+        if focus_only {
+            let t = targets.unwrap_or_default();
+            {
+                let mut s = st.lock().unwrap();
+                s.set("focus", &t);
+                s.set("focus_ts", &util::now().to_string());
+                s.flush();
+            }
+            let c = if m.chan.is_empty() {
+                chan.lock().unwrap().clone()
+            } else {
+                m.chan.clone()
+            };
+            let _ = client.send_reply(
+                &c,
+                &m.id,
+                &format!("**{}**\nfocus: `{t}`", util::host_name()),
+            );
+            continue;
+        }
+        if dry {
+            let c = if m.chan.is_empty() {
+                chan.lock().unwrap().clone()
+            } else {
+                m.chan.clone()
+            };
+            let span = match &pos {
+                Some(h) if h.total > 1 => format!(" · {}/{}", h.index, h.total),
+                _ => String::new(),
+            };
+            let _ = client.send_reply(
+                &c,
+                &m.id,
+                &format!(
+                    "**{}@{}{span}**\ntarget, not executed",
+                    me.node,
+                    util::host_name()
+                ),
+            );
+            continue;
+        }
+        let cmd = if bare { format!("!run {body}") } else { body };
+        m.pos = pos.as_ref().map(|h| (h.index, h.total));
         *last_active.lock().unwrap() = Instant::now();
 
         let reply_to = mchan.clone();
@@ -517,6 +637,20 @@ pub fn start(flags: Flags) {
                     &m.id,
                     &format!(
                         "**{}**\nsleeping {secs}s\n-# via builtin · {}",
+                        util::host_name(),
+                        util::hhmm()
+                    ),
+                );
+            }
+            "wake" => {
+                st.lock().unwrap().del("sleep_until");
+                st.lock().unwrap().flush();
+                let c = reply_to.clone();
+                let _ = client.send_reply(
+                    &c,
+                    &m.id,
+                    &format!(
+                        "**{}**\nwoken\n-# via builtin · {}",
                         util::host_name(),
                         util::hhmm()
                     ),
@@ -601,7 +735,7 @@ fn net_loop(
                 .unwrap()
                 .get("cursor")
                 .unwrap_or_else(|| "0".into());
-            let end = net::gateway::run(&client.token, &mut sess, &tx, &quiet, &mut cursor);
+            let end = net::gateway::run(&client.token, &mut sess, &tx, &quiet, &mut cursor, &own);
             st.lock().unwrap().set("cursor", &cursor);
             st.lock().unwrap().flush();
             {
@@ -679,14 +813,39 @@ fn worker_loop(ctx: Ctx, rx: Receiver<json::Msg>) {
         } else {
             m.chan.clone()
         };
-        if chan.is_empty() {
+        if chan.is_empty() || out.skip {
             continue;
         }
         // one shared channel: host line, then the answer, every chunk complete
         std::thread::sleep(Duration::from_millis((util::rand_u32() % 1500) as u64));
-        let head = format!("**{}**", util::host_name());
+        let (node, host) = {
+            let mut s = ctx.st.lock().unwrap();
+            s.set("seen", &util::now().to_string());
+            s.flush();
+            (s.get("node").unwrap_or_default(), util::host_name())
+        };
+        let span = match m.pos {
+            Some((i, n)) if n > 1 => format!(" · {i}/{n}"),
+            _ => String::new(),
+        };
+        let head = format!("**{node}@{host}{span}**");
         let mut text = out.text.clone();
         let had_files = !out.files.is_empty();
+        if out.quiet {
+            text = match out.status {
+                Some(c) => format!("[exit {c}]"),
+                None => "ok".into(),
+            };
+        } else if !out.full {
+            let lines: Vec<&str> = text.lines().collect();
+            if lines.len() > 30 {
+                let extra = lines.len() - 30;
+                text = format!(
+                    "… (+{extra} lines, --full)\n{}",
+                    lines[lines.len() - 30..].join("\n")
+                );
+            }
+        }
         if text.is_empty() && !had_files {
             text = "ok".into();
         }
@@ -736,6 +895,22 @@ fn worker_loop(ctx: Ctx, rx: Receiver<json::Msg>) {
             };
             std::thread::sleep(Duration::from_millis(350));
         }
+        let line = format!(
+            "{} {}\n",
+            util::hhmm(),
+            text.lines()
+                .next()
+                .unwrap_or("")
+                .chars()
+                .take(160)
+                .collect::<String>()
+        );
+        let path = crate::os::state::state_dir().join("log.txt");
+        let old = std::fs::read_to_string(&path).unwrap_or_default();
+        let mut lines: Vec<&str> = old.lines().collect();
+        lines.push(line.trim_end());
+        let keep = lines.len().saturating_sub(20);
+        let _ = std::fs::write(&path, lines[keep..].join("\n") + "\n");
     }
 }
 

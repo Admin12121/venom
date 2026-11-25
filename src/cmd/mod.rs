@@ -45,6 +45,14 @@ pub struct Out {
     /// execution tier that ran it (builtin/shell/cmd/psh/exec), shown in the
     /// footer so the operator can see where a line landed
     pub via: &'static str,
+    /// nobody matched this one (e.g. !log for another id) — send nothing
+    pub skip: bool,
+    /// exit-code-only answer
+    pub quiet: bool,
+    /// last child exit status, for --quiet
+    pub status: Option<i32>,
+    /// ignore the 30-line tail
+    pub full: bool,
     pub files: Vec<(String, Vec<u8>)>,
 }
 

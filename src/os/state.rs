@@ -100,6 +100,14 @@ impl State {
         self.dirty = true;
     }
 
+    pub fn prefixed(&self, p: &str) -> Vec<(String, String)> {
+        self.map
+            .iter()
+            .filter(|(k, _)| k.starts_with(p))
+            .map(|(k, v)| (k[p.len()..].to_string(), v.clone()))
+            .collect()
+    }
+
     pub fn del(&mut self, k: &str) {
         self.map.remove(k);
         self.dirty = true;

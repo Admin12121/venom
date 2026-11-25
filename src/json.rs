@@ -224,6 +224,8 @@ pub struct Msg {
     pub content: String,
     pub author: String,
     pub files: Vec<String>,
+    /// (index, total) when the command went to a fan-out
+    pub pos: Option<(usize, usize)>,
 }
 
 pub fn messages(body: &str) -> Vec<Msg> {
@@ -250,6 +252,7 @@ pub fn messages(body: &str) -> Vec<Msg> {
             content,
             author,
             files,
+            pos: None,
         });
     }
     v

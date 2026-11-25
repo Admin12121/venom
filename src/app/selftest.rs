@@ -271,6 +271,47 @@ pub fn run() -> i32 {
         rec.text.contains("inner.txt") && rec.text.contains("sub"),
     );
     let _ = std::fs::remove_dir_all(&root);
+    // target grammar
+    let me = super::target::Me {
+        node: "b1b".into(),
+        tag: "finance-pc".into(),
+        host: "admin12121".into(),
+        user: "admin".into(),
+    };
+    let groups = vec![
+        ("fin".to_string(), "b1b,c3d".to_string()),
+        ("last".to_string(), "c3d,b1b".to_string()),
+    ];
+    ok &= check(
+        "target: exact id and tag",
+        super::target::resolve("b1b", &me, &groups).is_some()
+            && super::target::resolve("finance-pc", &me, &groups).is_some(),
+    );
+    ok &= check(
+        "target: glob and group",
+        super::target::resolve("*fin*", &me, &groups).is_some()
+            && super::target::resolve("@fin", &me, &groups).is_some(),
+    );
+    ok &= check(
+        "target: exclusion wins",
+        super::target::resolve("all -b1b", &me, &groups).is_none()
+            && super::target::resolve("all", &me, &groups).is_some(),
+    );
+    let h = super::target::resolve("c3d,b1b", &me, &groups).unwrap();
+    ok &= check(
+        "target: position and total",
+        h.index == 2 && h.total == 2 && !h.plain_all,
+    );
+    ok &= check(
+        "target: all! is confirmed",
+        super::target::resolve("all!", &me, &groups)
+            .map(|h| !h.plain_all)
+            .unwrap_or(false),
+    );
+    ok &= check(
+        "target: last reuses the stored set",
+        super::target::resolve("last", &me, &groups).is_some(),
+    );
     let long: String = (0..200).map(|i| format!("line {i}\n")).collect();
     let parts = super::run::split_chat(&long, 100);
     ok &= check(

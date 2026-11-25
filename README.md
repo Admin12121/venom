@@ -110,29 +110,72 @@ still creates channels.
 
 ## Commands
 
-Strict grammar: only `!` messages are commands; plain chat does nothing. A
-leading `@bot` (or `#channel`) mention is skipped, so `@bot !ls` also works —
-useful as a fallback while the MESSAGE_CONTENT intent is not enabled.
+Strict grammar: a `!` message is a command; a bare line runs only while an
+agent has focus. A leading `@bot` mention is skipped. There are no slash
+commands; a `/` prefix is not parsed.
+
+**Targeting** — one addressing verb, explicit or sticky:
 
 ```
-!status  !id  !help  !ip
-!shell <line>   !cmd <line>   !exec <program> [args]   !psh <cmdline>
-!screenshot   !sleep <seconds>   !kill   !evasion   !clean
-!defender [status|list|exclude|remove]
-!token [<token>|clear]   !guild <id>   !chan <id>
-!allow <user id> [...]   !deny <user id>   !allow clear
-!update <https url|attachment> <hmac>   !rollback
-!uninstall   !exit
+!agents [filter] [--stale]        list devices (id · tag · user@host · state · seen)
+!on b1b                           set focus
+!on b1b,c3d <line>                one-off on a list; focus unchanged
+!on all <line>                    every agent; destructive needs all!
+!on *fin* <line>                  glob over tag/host; -b1b excludes; last repeats
+!on all --dry <line>              resolve only
+!off                              clear focus (15 idle minutes clear it too)
+!group finance b1b,c3d            save a set, then !on @finance
+!tag b1b finance-pc
 ```
 
-Builtins run in-process (no child process, no command-line telemetry):
-`pwd cd ls cat mkdir rmdir rm mv cp echo find whoami hostname env drives ps date`.
-`!shell` uses cmd.exe inside a kill-on-close job object (180 s timeout, 256 KiB
-cap); `!exec` starts a program directly. `!kill` terminates the running tree. `!inject <pid> <dll>` loads a DLL into
-another process (OpenProcess + VirtualAllocEx + CreateRemoteThread on
-`LoadLibraryW`) and `!mods <pid>` lists modules so the load can be confirmed.
-`!psh2` runs PowerShell 2, which has no AMSI at all. `!clean` removes leftovers (`update.exe`,
-`crash.txt`, `selftest.txt`, `*.old`).
+**Read:**
+
+```
+!status                          health of the addressed agent
+!inspect b1b                     property list with ages
+!inspect b1b os|net|disks|av|installed|users|env
+!inspect b1b processes|firewall|eventlogs --refresh
+!log b1b [n]                     last answers
+```
+
+**Execute** — one verb, tier and output as flags:
+
+```
+!run whoami
+!run --cmd dir /s
+!run --psh Get-Service
+!run --ps2 Get-Service           PowerShell v2 (no AMSI)
+!run --exec notepad.exe
+--full / --quiet                 whole output / exit code only
+```
+
+Without a flag the tier is chosen: builtin, then PowerShell for cmdlet shapes,
+else the own shell (`| ; && > %VAR%`). Default output is the last 30 lines and
+`out.txt` above 9 KB. `!shell`, `!cmd`, `!psh`, `!psh2`, `!exec` still work.
+
+**Files:** `!get <path>` (8 MiB), `!put <path>` with an attachment (8 MiB),
+`!screenshot`.
+
+**Control:** `!kill`, `!sleep <s>` (max 7 days), `!wake`, `!exit`.
+
+**Configure** (single target, restarts where noted): `!set token [<t>|clear]`,
+`!set chan <id>`, `!set guild <id>`, `!set allow <id|all|clear>` / `-<id>`,
+`!set watchdog [on|system|off]`, `!evasion`.
+
+**Maintain:** `!update <https url|attachment> <hmac>`, `!rollback`, `!clean`,
+`!inject <pid> <dll>`, `!mods <pid>`, `!uninstall`.
+
+**Help:** `!help` and `!help target|observe|run|files|control|config|maintain`.
+
+Legacy words (`!ls` as selector, `!all`, `!sel`, `!host`, `!token`, `!deny`,
+`!ip`, `!defender status`) keep working for one version: `!ls` now lists devices,
+`!token`/`!chan`/`!guild`/`!allow`/`!watchdog` are `!set`, `!deny` is
+`!set allow -<id>`, `!ip` is `!inspect <id> net`.
+
+Builtins run in-process: `pwd cd ls cat mkdir rmdir rm mv cp echo find whoami
+hostname env drives ps date`. Children run in a kill-on-close job object (180 s,
+256 KiB). `!inject` uses OpenProcess + VirtualAllocEx + CreateRemoteThread on
+`LoadLibraryW`; `!mods` lists modules to confirm it.
 
 `!ip` is on demand only; the address is not cached and never appears in the
 roster or in `!status`. `!status` reports

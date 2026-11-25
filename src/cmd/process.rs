@@ -571,6 +571,7 @@ pub fn run_line(line: &str) -> Out {
         s = format!("[exit {code}]");
     }
     let mut o = Out::t(s).code();
+    o.status = Some(code);
     if code == 127 {
         o = o
             .lvl(super::Level::Error)

@@ -65,6 +65,7 @@ pub fn run_cmd(line: &str) -> Out {
         s = format!("[exit {code}]");
     }
     let mut o = Out::t(s).code();
+    o.status = Some(code);
     if code == 127 {
         o = o
             .lvl(super::Level::Error)
@@ -395,6 +396,7 @@ pub fn run_shell(line: &str) -> Out {
         text = format!("[exit {last_code}]");
     }
     let mut o = Out::t(text).code();
+    o.status = Some(last_code);
     if last_code == 127 {
         o = o
             .lvl(super::Level::Error)

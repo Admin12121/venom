@@ -68,7 +68,15 @@ pub fn cli_args(args: Vec<String>) {
             own: String::new(),
         };
         let mut cursor = String::new();
-        let end = net::gateway::run(&os::config::token(), &mut sess, &tx, &|| false, &mut cursor);
+        let own = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let end = net::gateway::run(
+            &os::config::token(),
+            &mut sess,
+            &tx,
+            &|| false,
+            &mut cursor,
+            &own,
+        );
         let tag = match end {
             net::gateway::End::Quiesce => "quiesce",
             net::gateway::End::Retry => "retry",
