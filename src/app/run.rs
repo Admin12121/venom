@@ -103,8 +103,38 @@ pub fn start(flags: Flags) {
         let mut s = st.lock().unwrap();
         if s.get("boot").is_none() {
             s.set("boot", &util::now().to_string());
-            s.flush();
         }
+        // death breadcrumb: a clean !exit says so, otherwise a fresh heartbeat
+        // without a clean exit means the previous process died (killed or
+        // crashed) right after its last command
+        let alive = s
+            .get("alive_ts")
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(0);
+        if s.get("exited").as_deref() == Some("1") {
+            s.del("exited");
+            s.del("died");
+            s.set("last_exit", "clean");
+        } else if alive > 0 {
+            let ago = util::now().saturating_sub(alive);
+            if ago < 900 {
+                let last = s.get("last").unwrap_or_else(|| "?".into());
+                s.set("died", &format!("after `{last}`, {ago}s heartbeat gap"));
+                s.set("last_exit", "unclean");
+            }
+        }
+        s.set("alive_ts", &util::now().to_string());
+        s.flush();
+    }
+    // keep the heartbeat fresh so the next start can tell a kill from a reboot
+    {
+        let st = st.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(15));
+            let mut s = st.lock().unwrap();
+            s.set("alive_ts", &util::now().to_string());
+            s.flush();
+        });
     }
     if let Ok(c) = std::fs::read_to_string(os::state::state_dir().join("crash.txt")) {
         let mut s = st.lock().unwrap();
@@ -408,11 +438,18 @@ pub fn start(flags: Flags) {
         if !addressed {
             continue;
         }
+        // an explicit "!cmd" keeps its tier; a bare tail goes through !run,
+        // which picks builtin, shell or PowerShell itself
+        let explicit = tail.starts_with('!');
         let tail = tail.strip_prefix('!').unwrap_or(&tail).trim().to_string();
         if tail.is_empty() {
             continue;
         }
-        cmd = format!("!{tail}");
+        cmd = if explicit {
+            format!("!{tail}")
+        } else {
+            format!("!run {tail}")
+        };
         *last_active.lock().unwrap() = Instant::now();
 
         let reply_to = mchan.clone();
@@ -622,6 +659,13 @@ fn net_loop(
 fn worker_loop(ctx: Ctx, rx: Receiver<json::Msg>) {
     for m in rx {
         let cmd = m.content.trim().to_string();
+        // breadcrumb: if the process dies mid-command the next start says which
+        {
+            let mut s = ctx.st.lock().unwrap();
+            s.set("last", &cmd);
+            s.set("last_ts", &util::now().to_string());
+            s.flush();
+        }
         let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             handle(&ctx, &cmd, &m.files, &m.id)
         }))
