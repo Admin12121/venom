@@ -42,6 +42,9 @@ pub struct Out {
     pub code: bool,
     /// hint line, rendered as a quote
     pub hint: String,
+    /// execution tier that ran it (builtin/shell/cmd/psh/exec), shown in the
+    /// footer so the operator can see where a line landed
+    pub via: &'static str,
     pub files: Vec<(String, Vec<u8>)>,
 }
 

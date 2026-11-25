@@ -493,7 +493,7 @@ pub fn start(flags: Flags) {
                     &c,
                     &m.id,
                     &format!(
-                        "**{}**\n{}\n-# {}",
+                        "**{}**\n{}\n-# via builtin · {}",
                         util::host_name(),
                         if hit { "killed" } else { "nothing running" },
                         util::hhmm()
@@ -516,7 +516,7 @@ pub fn start(flags: Flags) {
                     &c,
                     &m.id,
                     &format!(
-                        "**{}**\nsleeping {secs}s\n-# {}",
+                        "**{}**\nsleeping {secs}s\n-# via builtin · {}",
                         util::host_name(),
                         util::hhmm()
                     ),
@@ -712,7 +712,12 @@ fn worker_loop(ctx: Ctx, rx: Receiver<json::Msg>) {
         if body.is_empty() {
             continue;
         }
-        let full = format!("{head}\n{body}\n-# {}", util::hhmm());
+        let sub = if out.via.is_empty() {
+            format!("-# {}", util::hhmm())
+        } else {
+            format!("-# via {} · {}", out.via, util::hhmm())
+        };
+        let full = format!("{head}\n{body}\n{sub}");
         if full.len() > 6000 {
             let _ = ctx
                 .client

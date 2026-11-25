@@ -69,6 +69,24 @@ pub fn handle(ctx: &Ctx, cmd: &str, files: &[String], msg_id: &str) -> cmd::Out 
         Some((n, a)) => (n, a.trim()),
         None => (rest, ""),
     };
+    // recorded in the footer so the operator sees which tier actually ran
+    let tier: &'static str = match name {
+        "run" | "r" => {
+            if arg.trim() == "ls" || arg.trim() == "id" {
+                "run:builtin"
+            } else if looks_ps(arg) {
+                "run:psh"
+            } else {
+                "run:shell"
+            }
+        }
+        "shell" => "shell",
+        "cmd" => "cmd",
+        "psh" => "psh",
+        "psh2" => "psh2",
+        "exec" => "exec",
+        _ => "builtin",
+    };
     match name {
         "status" => {
             let s = ctx.st.lock().unwrap();
@@ -190,7 +208,10 @@ pub fn handle(ctx: &Ctx, cmd: &str, files: &[String], msg_id: &str) -> cmd::Out 
                 ("a bare line works:", "!sel 12ab Get-ChildItem"),
                 ("", ""),
                 ("-- run", ""),
-                ("<line>", "builtin, shell or PowerShell"),
+                ("<line>", "auto: builtin, shell, or PowerShell"),
+                ("  order", "builtin > PowerShell shape > shell"),
+                ("  footer", "-# via ... shows the tier used"),
+                ("!cmd / !psh / !shell", "force that tier"),
                 ("!shell <line>", "own shell: | ; && > %VAR%"),
                 ("!cmd <line>", "cmd /c line"),
                 ("!psh <line>", "PowerShell hidden"),
@@ -249,6 +270,9 @@ pub fn handle(ctx: &Ctx, cmd: &str, files: &[String], msg_id: &str) -> cmd::Out 
         "run" | "r" => {
             if arg.trim().is_empty() {
                 out.text = "usage: <line> — e.g. !sel 12ab Get-ChildItem".into();
+            } else if arg.trim() == "ls" || arg.trim() == "id" {
+                // "ls" keeps its bot meaning (host row); dir lists files
+                out = handle(ctx, "!ls", files, msg_id);
             } else if looks_ps(arg) {
                 out = run_ps(arg, false);
             } else {
@@ -606,6 +630,9 @@ pub fn handle(ctx: &Ctx, cmd: &str, files: &[String], msg_id: &str) -> cmd::Out 
         }
         "screenshot" => out = cmd::screenshot_file(),
         _ => out = cmd::run(rest),
+    }
+    if out.via.is_empty() {
+        out.via = tier;
     }
     if out.text.starts_with("usage:") && out.level == cmd::Level::Info {
         out.level = cmd::Level::Error;
