@@ -262,6 +262,21 @@ pub fn run() -> i32 {
         "shell: ifconfig aliases ipconfig",
         !uni.text.contains("not found"),
     );
+    let root = os::state::state_dir().join("rstest");
+    let _ = std::fs::create_dir_all(root.join("sub"));
+    let _ = std::fs::write(root.join("sub").join("inner.txt"), b"x");
+    let rec = cmd::run_shell(&format!("dir /s \"{}\"", root.display()));
+    ok &= check(
+        "shell: dir /s recurses",
+        rec.text.contains("inner.txt") && rec.text.contains("sub"),
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    let long: String = (0..200).map(|i| format!("line {i}\n")).collect();
+    let parts = super::run::split_chat(&long, 100);
+    ok &= check(
+        "chat: chunks stay under the limit and lose nothing",
+        parts.iter().all(|p| p.len() <= 100) && parts.len() > 1 && parts.concat() == long,
+    );
     let _ = std::fs::remove_file(&f);
 
     let ev = os::evasion::apply_all();

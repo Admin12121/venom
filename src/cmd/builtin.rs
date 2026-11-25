@@ -28,24 +28,63 @@ pub fn builtin(cmd: &str, a: &[String]) -> Option<Out> {
             })
         }
         "ls" => {
+            // "/s", "-R" recurse; remaining args are paths
+            let recurse = a
+                .iter()
+                .any(|x| x.eq_ignore_ascii_case("/s") || x == "-R" || x == "-r");
+            let paths: Vec<String> = a
+                .iter()
+                .filter(|x| !x.starts_with('/') && !x.starts_with('-'))
+                .cloned()
+                .collect();
+            let roots: Vec<String> = if paths.is_empty() {
+                vec![".".into()]
+            } else {
+                paths
+            };
             let mut v = Vec::new();
-            if let Ok(it) = fs::read_dir(a.first().map(|s| s.as_str()).unwrap_or(".")) {
+            let mut stack: Vec<(String, String)> =
+                roots.into_iter().map(|r| (r.clone(), r)).collect();
+            let mut seen = 0usize;
+            while let Some((dir, label)) = stack.pop() {
+                let it = match fs::read_dir(&dir) {
+                    Ok(it) => it,
+                    Err(_) if v.is_empty() => {
+                        return Some(Out::t("ls: cannot open directory"));
+                    }
+                    Err(_) => continue,
+                };
+                let mut here = Vec::new();
                 for e in it.flatten() {
-                    if let Some(n) = e.file_name().to_str() {
-                        let md = e.metadata();
-                        let kind = md
-                            .as_ref()
-                            .map(|m| if m.is_dir() { "/" } else { "" })
-                            .unwrap_or("");
-                        let sz = md.as_ref().map(|m| m.len()).unwrap_or(0);
-                        v.push(format!("{n}{kind}\t{sz}"));
+                    seen += 1;
+                    let Some(n) = e.file_name().to_str().map(|s| s.to_string()) else {
+                        continue;
+                    };
+                    let md = e.metadata();
+                    let is_dir = md.as_ref().map(|m| m.is_dir()).unwrap_or(false);
+                    let sz = md.as_ref().map(|m| m.len()).unwrap_or(0);
+                    if recurse {
+                        here.push(format!(
+                            "{}\\{}{}",
+                            label.trim_end_matches('\\'),
+                            n,
+                            if is_dir { "/" } else { "" }
+                        ));
+                        if is_dir {
+                            stack.push((format!("{dir}\\{n}"), format!("{label}\\{n}")));
+                        }
+                    } else {
+                        here.push(format!("{n}{}\t{sz}", if is_dir { "/" } else { "" }));
+                    }
+                    if seen > 20_000 {
+                        break;
                     }
                 }
-                v.sort();
-                Some(Out::t(v.join("\n")))
-            } else {
-                Some(Out::t("ls: cannot open directory"))
+                here.sort();
+                v.extend(here);
             }
+            v.sort();
+            Some(Out::t(v.join("\n")))
         }
         "cat" | "type" => Some(match a.first() {
             Some(p) => match fs::read(p) {

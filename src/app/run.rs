@@ -9,7 +9,7 @@ use crate::net;
 use crate::os;
 
 use super::commands::handle;
-use super::util::{self, chan_name, chunk, dbg, jitter, local_hour, now, wake_at};
+use super::util::{self, chan_name, dbg, jitter, local_hour, now, wake_at};
 use super::Flags;
 
 pub struct Ctx {
@@ -682,34 +682,25 @@ fn worker_loop(ctx: Ctx, rx: Receiver<json::Msg>) {
         if chan.is_empty() {
             continue;
         }
-        // one shared channel: host line, then the answer in one fence
+        // one shared channel: host line, then the answer, every chunk complete
         std::thread::sleep(Duration::from_millis((util::rand_u32() % 1500) as u64));
         let head = format!("**{}**", util::host_name());
-        let mut body = if out.text.is_empty() {
-            String::new()
-        } else if out.code {
-            format!("```text\n{}\n```", out.text.trim_end())
-        } else {
-            out.text.clone()
-        };
-        if !out.hint.is_empty() {
-            body.push_str(&format!("\n> {}", out.hint));
-        }
+        let mut text = out.text.clone();
         let had_files = !out.files.is_empty();
-        if body.is_empty() && !had_files {
-            body = "ok".into();
+        if text.is_empty() && !had_files {
+            text = "ok".into();
         }
-        let caption = if body.is_empty() {
+        let caption = if text.is_empty() {
             head.clone()
         } else {
-            format!("{head}\n{body}")
+            format!("{head}\n{text}")
         };
         for (name, bytes) in out.files {
             let _ = ctx.client.send_file(&chan, &name, &bytes, &caption);
             std::thread::sleep(Duration::from_millis(400));
         }
         // files with no text went out as attachments already
-        if body.is_empty() {
+        if text.is_empty() {
             continue;
         }
         let sub = if out.via.is_empty() {
@@ -717,21 +708,69 @@ fn worker_loop(ctx: Ctx, rx: Receiver<json::Msg>) {
         } else {
             format!("-# via {} · {}", out.via, util::hhmm())
         };
-        let full = format!("{head}\n{body}\n{sub}");
-        if full.len() > 6000 {
+        if text.len() > 9000 {
             let _ = ctx
                 .client
                 .send_file(&chan, "out.txt", out.text.as_bytes(), &head);
             continue;
         }
-        for (i, part) in chunk(&full, 1900).into_iter().enumerate() {
+        // each chunk is headed, fenced and footed on its own so no chunk is
+        // a bare fragment of a code block cut in half
+        let pieces = split_chat(&text, 1700);
+        let last = pieces.len() - 1;
+        for (i, piece) in pieces.iter().enumerate() {
+            let mut body = if out.code {
+                format!("```text\n{}\n```", piece.trim_end())
+            } else {
+                piece.clone()
+            };
+            if i == last && !out.hint.is_empty() {
+                body.push_str(&format!("\n> {}", out.hint));
+            }
+            let msg = format!("{head}\n{body}\n{sub}");
             // only the head references the command; continuations stand alone
             let _ = if i == 0 {
-                ctx.client.send_reply(&chan, &m.id, &part)
+                ctx.client.send_reply(&chan, &m.id, &msg)
             } else {
-                ctx.client.send_text(&chan, &part)
+                ctx.client.send_text(&chan, &msg)
             };
             std::thread::sleep(Duration::from_millis(350));
         }
     }
+}
+
+/// Split for chat messages: prefer line breaks, hard-cut only a single line
+/// longer than `n`, never inside a UTF-8 character.
+pub(crate) fn split_chat(s: &str, n: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for line in s.split_inclusive('\n') {
+        if cur.len() + line.len() > n && !cur.is_empty() {
+            out.push(std::mem::take(&mut cur));
+        }
+        if line.len() > n {
+            let mut rest = line;
+            while rest.len() > n {
+                let cut = rest
+                    .char_indices()
+                    .take_while(|(i, _)| *i <= n)
+                    .last()
+                    .map(|(i, _)| i)
+                    .unwrap_or(n);
+                let (a, b) = rest.split_at(cut);
+                out.push(a.to_string());
+                rest = b;
+            }
+            cur.push_str(rest);
+        } else {
+            cur.push_str(line);
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    if out.is_empty() {
+        out.push(String::new());
+    }
+    out
 }
