@@ -239,7 +239,7 @@ pub fn glog(msg: &str) {
 
 /// One-shot connectivity probe for --check: connect and immediately drop.
 pub fn probe() -> Result<(), String> {
-    Ws::connect().map(|_| ()).map_err(|e| e)
+    Ws::connect().map(|_| ())
 }
 
 pub fn run(
