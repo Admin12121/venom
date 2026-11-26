@@ -109,10 +109,11 @@ Bare commands are ignored; a selector is mandatory. Replies are new messages in
 the channel the command came from, host-prefixed and jittered 0-1.5 s so a
 larger fleet does not stampede the channel write bucket. Any channel in the
 guild is listened to, so a host that fell back to a private channel still
-receives shared-channel commands. `!chan <id>` overrides the baked channel for
-one host at runtime; if the baked id is unusable the agent falls back to
-resolving or creating a per-host channel under `agents/`, the only path that
-still creates channels.
+receives shared-channel commands. `!set chan <id>` pins a channel for one host
+at runtime. **The baked channel is the lane**: if it is unusable the agent does
+not create one, it says why in the guild's system channel, stays unbound (the
+gateway still hears every channel in the guild, so commands and `!set chan`
+keep working) and retries the same id in the background.
 
 ## Commands
 

@@ -10,7 +10,7 @@ use crate::os;
 
 use super::commands::{handle, known as handle_known};
 use super::target;
-use super::util::{self, chan_name, dbg, jitter, local_hour, now, wake_at};
+use super::util::{self, dbg, jitter, local_hour, now, wake_at};
 use super::Flags;
 
 pub struct Ctx {
@@ -281,57 +281,31 @@ pub fn start(flags: Flags) {
     }
     if have.is_empty() {
         if manual.is_some() {
+            // a pinned channel that no longer exists must not stay pinned
             st.lock().unwrap().del("chan");
         }
-        util::dbg(&format!("channel unusable ({bind_err}), falling back"));
-    }
-    while have.is_empty() {
-        let numeric = !guild.is_empty() && guild.chars().all(|c| c.is_ascii_digit());
-        if !numeric {
+        // no channel creation: stay aimed at the configured id and retry in
+        // the background. The gateway still receives from every guild
+        // channel, so the operator can !set chan from anywhere.
+        util::dbg(&format!("channel unusable ({bind_err}), staying unbound"));
+        if guild.is_empty() || !guild.chars().all(|c| c.is_ascii_digit()) {
             if let Some(r) = client.call("GET", "/users/@me/guilds", None, 256 * 1024) {
                 let body = String::from_utf8_lossy(&r.body).into_owned();
-                if let Some(o) = json::objects(&body).first() {
-                    if let Some(id) = json::str_field(o, "id") {
-                        guild = id;
-                    }
+                if let Some(id) = json::objects(&body)
+                    .first()
+                    .and_then(|o| json::str_field(o, "id"))
+                {
+                    guild = id;
                 }
             }
             let mut s = st.lock().unwrap();
             if !guild.is_empty() && guild.chars().all(|c| c.is_ascii_digit()) {
                 s.set("guild", &guild);
                 s.del("guild_err");
-                s.flush();
             } else {
                 s.set("guild_err", "1");
-                s.flush();
-                drop(s);
-                std::thread::sleep(Duration::from_millis(util::jitter(60_000)));
-                continue;
             }
-        }
-        name = st.lock().unwrap().get("name").unwrap_or_else(chan_name);
-        match client.resolve(&guild, &name) {
-            Some((id, kind)) => {
-                how = match kind {
-                    net::discord::How::Named => "named",
-                    net::discord::How::Created => "created",
-                    net::discord::How::Fallback => "fallback",
-                };
-                if st.lock().unwrap().get("node").is_none() {
-                    if let Some(tok) = name.rsplit('-').next().map(|t| t.to_string()) {
-                        st.lock().unwrap().set("node", &tok);
-                    }
-                }
-                have = id;
-            }
-            None => {
-                let wait = if client.auth_status() != 0 {
-                    300_000
-                } else {
-                    30_000
-                };
-                std::thread::sleep(Duration::from_millis(util::jitter(wait)));
-            }
+            s.flush();
         }
     }
     {
@@ -347,20 +321,61 @@ pub fn start(flags: Flags) {
         s.flush();
     }
     *chan.lock().unwrap() = have.clone();
-    if how != "baked" && how != "manual" {
-        // one-time, not a beacon: say why the baked lane was left
-        let why = if bind_err.is_empty() {
-            "baked channel missing".to_string()
-        } else {
-            bind_err.clone()
-        };
-        let _ = client.send_text(
-            &have,
-            &format!(
-                "**{}**\n> channel bound: `{how}` — {why}\n-# if the baked channel is fixed, `!set chan <id>`",
-                util::host_name()
-            ),
-        );
+    if have.is_empty() {
+        // one message where a system channel exists, then stay quiet
+        if let Some(r) = client.call("GET", &format!("/guilds/{guild}"), None, 65536) {
+            let body = String::from_utf8_lossy(&r.body).into_owned();
+            if let Some(sys) = json::str_field(&body, "system_channel_id") {
+                let _ = client.send_text(
+                    &sys,
+                    &format!(
+                        "**{}**\n> unbound: {bind_err}\n-# staying off the lane; fix it or `!set chan <id>`",
+                        util::host_name()
+                    ),
+                );
+            }
+        }
+    }
+    // background rebind of the same id, no creation
+    {
+        let client = client.clone();
+        let st = st.clone();
+        let chan = chan.clone();
+        let secs = std::env::var("REBIND_SECS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(300);
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(secs));
+            if !chan.lock().unwrap().is_empty() {
+                continue;
+            }
+            let (cand, how) = {
+                let s = st.lock().unwrap();
+                match s.get("chan_how").as_deref() {
+                    Some("manual") => (s.get("chan").unwrap_or_default(), "manual"),
+                    _ => (os::config::channel(), "baked"),
+                }
+            };
+            if cand.is_empty() {
+                continue;
+            }
+            if let Some(r) = client.call("GET", &format!("/channels/{cand}"), None, 65536) {
+                if r.status == 200 {
+                    *chan.lock().unwrap() = cand.clone();
+                    let mut s = st.lock().unwrap();
+                    s.set("chan", &cand);
+                    s.set("chan_how", how);
+                    s.del("chan_err");
+                    s.flush();
+                    drop(s);
+                    let _ = client.send_text(
+                        &cand,
+                        &format!("**{}**\n> channel reached ({how})", util::host_name()),
+                    );
+                }
+            }
+        });
     }
 
     // quiet startup: no beacon, only pending-update bookkeeping
