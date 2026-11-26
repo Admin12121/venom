@@ -58,7 +58,17 @@ pub fn run() -> i32 {
                 Some(r) if r.status == 200 => {
                     let body = String::from_utf8_lossy(&r.body).into_owned();
                     let n = crate::json::str_field(&body, "name").unwrap_or_default();
-                    line(&mut out, true, &format!("channel reachable (#{n})"));
+                    let perms = crate::json::str_field(&body, "permissions")
+                        .and_then(|p| p.parse::<u64>().ok());
+                    match perms {
+                        Some(p) if p & 0x400 == 0 => {
+                            line(&mut out, false, &format!("no view permission in #{n}"))
+                        }
+                        Some(p) if p & 0x800 == 0 => {
+                            line(&mut out, false, &format!("no send permission in #{n}"))
+                        }
+                        _ => line(&mut out, true, &format!("channel reachable (#{n})")),
+                    }
                 }
                 Some(r) => line(
                     &mut out,

@@ -16,6 +16,7 @@ pub fn known(w: &str) -> bool {
     matches!(
         w,
         "agents"
+            | "agent"
             | "a"
             | "group"
             | "tag"
@@ -156,7 +157,7 @@ pub fn handle(ctx: &Ctx, cmd: &str, files: &[String], msg_id: &str) -> cmd::Out 
                 || (!me.1.is_empty() && id.eq_ignore_ascii_case(&me.1)))
     };
     match name {
-        "agents" | "a" => {
+        "agents" | "agent" | "a" => {
             let s = ctx.st.lock().unwrap();
             let host = host_name();
             let user = cmd::user_name();
@@ -323,6 +324,9 @@ pub fn handle(ctx: &Ctx, cmd: &str, files: &[String], msg_id: &str) -> cmd::Out 
             if s.get("token_err").is_some() {
                 rows.push(("TOKEN".into(), "placeholder".into()));
             }
+            if let Some(e) = s.get("chan_err") {
+                rows.push(("CHANERR".into(), e));
+            }
             if let Some(d) = s.get("died") {
                 rows.push(("DIED".into(), d));
             }
@@ -401,7 +405,7 @@ pub fn handle(ctx: &Ctx, cmd: &str, files: &[String], msg_id: &str) -> cmd::Out 
                 "control" => "!kill     kill the running child\n!sleep 600  park 10 min (max 7 days)\n!wake     cancel a park\n!exit     stop the agent      all! for the fleet",
                 "config" | "set" => "!set token [<t>|clear]   !set chan <id>   !set guild <id>\n!set allow <id|all|clear>   !set allow -<id>   !set watchdog [on|system|off]\n!evasion\nConfig restarts the agent and is single-target only",
                 "maintain" => "!update <https url|attachment> <hmac64>\n!rollback   !clean   !uninstall\n!inject <pid> <dll>   !mods <pid>",
-                "agents" => "!agents            everyone\n!agents fin        id/tag/host/user filter\n!agents --stale    oldest first",
+                "agents" => "!agents            everyone (alias !agent)\n!agents fin        id/tag/host/user filter\n!agents --stale    oldest first",
                 _ => "no such topic — try: target, observe, run, files, control, config, maintain",
             };
             out.text = text.into();

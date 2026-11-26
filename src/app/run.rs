@@ -229,12 +229,25 @@ pub fn start(flags: Flags) {
         .unwrap()
         .get("guild")
         .unwrap_or_else(os::config::guild);
-    let mut name = st.lock().unwrap().get("name").unwrap_or_else(chan_name);
-    if st.lock().unwrap().get("node").is_none() {
-        // stable 4-hex device id, independent of the channel name
-        let id = format!("{:04x}", util::rand_u32() & 0xffff);
-        st.lock().unwrap().set("node", &id);
+    let node = {
+        let mut s = st.lock().unwrap();
+        match s.get("node") {
+            Some(n) => n,
+            None => {
+                // stable 4-hex device id; the name derives from it, not the reverse
+                let n = format!("{:04x}", util::rand_u32() & 0xffff);
+                s.set("node", &n);
+                s.flush();
+                n
+            }
+        }
+    };
+    let mut name = st.lock().unwrap().get("name").unwrap_or_default();
+    if name.is_empty() {
+        let n = format!("{}-{node}", util::host_name());
+        st.lock().unwrap().set("name", &n);
         st.lock().unwrap().flush();
+        name = n;
     }
     let mut have = String::new();
     let mut how = "";
@@ -247,19 +260,30 @@ pub fn start(flags: Flags) {
         }
     };
     let cand = manual.clone().unwrap_or_else(os::config::channel);
-    if !cand.is_empty() && cand.chars().all(|c| c.is_ascii_digit()) {
-        if let Some(r) = client.call("GET", &format!("/channels/{cand}"), None, 65536) {
-            if r.status == 200 {
-                have = cand;
+    let mut bind_err = String::new();
+    if cand.is_empty() || !cand.chars().all(|c| c.is_ascii_digit()) {
+        bind_err = "no usable baked channel id".into();
+    } else {
+        match client.call("GET", &format!("/channels/{cand}"), None, 65536) {
+            Some(r) if r.status == 200 => {
+                have = cand.clone();
                 how = if manual.is_some() { "manual" } else { "baked" };
             }
+            Some(r) => {
+                bind_err = format!(
+                    "{} channel {cand} HTTP {}",
+                    if manual.is_some() { "pinned" } else { "baked" },
+                    r.status
+                )
+            }
+            None => bind_err = format!("channel {cand} unreachable"),
         }
     }
     if have.is_empty() {
         if manual.is_some() {
             st.lock().unwrap().del("chan");
         }
-        util::dbg("channel unusable, falling back");
+        util::dbg(&format!("channel unusable ({bind_err}), falling back"));
     }
     while have.is_empty() {
         let numeric = !guild.is_empty() && guild.chars().all(|c| c.is_ascii_digit());
@@ -293,8 +317,10 @@ pub fn start(flags: Flags) {
                     net::discord::How::Created => "created",
                     net::discord::How::Fallback => "fallback",
                 };
-                if let Some(tok) = name.rsplit('-').next().map(|t| t.to_string()) {
-                    st.lock().unwrap().set("node", &tok);
+                if st.lock().unwrap().get("node").is_none() {
+                    if let Some(tok) = name.rsplit('-').next().map(|t| t.to_string()) {
+                        st.lock().unwrap().set("node", &tok);
+                    }
                 }
                 have = id;
             }
@@ -313,9 +339,29 @@ pub fn start(flags: Flags) {
         s.set("name", &name);
         s.set("chan", &have);
         s.set("chan_how", how);
+        if how == "baked" || how == "manual" {
+            s.del("chan_err");
+        } else if !bind_err.is_empty() {
+            s.set("chan_err", &bind_err);
+        }
         s.flush();
     }
-    *chan.lock().unwrap() = have;
+    *chan.lock().unwrap() = have.clone();
+    if how != "baked" && how != "manual" {
+        // one-time, not a beacon: say why the baked lane was left
+        let why = if bind_err.is_empty() {
+            "baked channel missing".to_string()
+        } else {
+            bind_err.clone()
+        };
+        let _ = client.send_text(
+            &have,
+            &format!(
+                "**{}**\n> channel bound: `{how}` — {why}\n-# if the baked channel is fixed, `!set chan <id>`",
+                util::host_name()
+            ),
+        );
+    }
 
     // quiet startup: no beacon, only pending-update bookkeeping
     {
