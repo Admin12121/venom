@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::Networking::WinHttp::*;
 
 use crate::json::{self, Msg};
@@ -38,7 +39,7 @@ struct Ws {
 }
 
 impl Ws {
-    fn connect() -> Option<Ws> {
+    fn connect() -> Result<Ws, String> {
         unsafe {
             let agent = wide("Mozilla/5.0");
             let sess = WinHttpOpen(
@@ -49,7 +50,7 @@ impl Ws {
                 0,
             );
             if sess.is_null() {
-                return None;
+                return Err(format!("WinHttpOpen err {}", GetLastError()));
             }
             // connect / send / receive
             WinHttpSetTimeouts(sess, 8000, 8000, 10000, 120_000);
@@ -57,8 +58,9 @@ impl Ws {
             let host = wide(&os::config::gateway());
             let conn = WinHttpConnect(sess, host.as_ptr(), 443, 0);
             if conn.is_null() {
+                let e = GetLastError();
                 WinHttpCloseHandle(sess);
-                return None;
+                return Err(format!("WinHttpConnect({}) err {e}", os::config::gateway()));
             }
             let verb = wide("GET");
             let target = wide("/?v=10&encoding=json");
@@ -72,9 +74,10 @@ impl Ws {
                 WINHTTP_FLAG_SECURE,
             );
             if req.is_null() {
+                let e = GetLastError();
                 WinHttpCloseHandle(conn);
                 WinHttpCloseHandle(sess);
-                return None;
+                return Err(format!("WinHttpOpenRequest err {e}"));
             }
             if WinHttpSetOption(
                 req,
@@ -83,31 +86,35 @@ impl Ws {
                 0,
             ) == 0
             {
+                let e = GetLastError();
                 WinHttpCloseHandle(req);
                 WinHttpCloseHandle(conn);
                 WinHttpCloseHandle(sess);
-                return None;
+                return Err(format!("upgrade option err {e}"));
             }
             if WinHttpSendRequest(req, std::ptr::null(), 0, std::ptr::null(), 0, 0, 0) == 0 {
+                let e = GetLastError();
                 WinHttpCloseHandle(req);
                 WinHttpCloseHandle(conn);
                 WinHttpCloseHandle(sess);
-                return None;
+                return Err(format!("send err {e}"));
             }
             if WinHttpReceiveResponse(req, std::ptr::null_mut()) == 0 {
+                let e = GetLastError();
                 WinHttpCloseHandle(req);
                 WinHttpCloseHandle(conn);
                 WinHttpCloseHandle(sess);
-                return None;
+                return Err(format!("receive response err {e}"));
             }
             let sock = WinHttpWebSocketCompleteUpgrade(req, 0);
             if sock.is_null() {
+                let e = GetLastError();
                 WinHttpCloseHandle(req);
                 WinHttpCloseHandle(conn);
                 WinHttpCloseHandle(sess);
-                return None;
+                return Err(format!("complete upgrade err {e}"));
             }
-            Some(Ws {
+            Ok(Ws {
                 sess,
                 conn,
                 req,
@@ -212,6 +219,29 @@ fn identify(sess: &Session, token: &str) -> String {
 
 /// Run one gateway session. Returns Ok(()) for a clean quiesce (night window),
 /// Err(()) for a failure the caller should back off from.
+/// Append a gateway diagnostics line to debug.log (and stderr under GWDEBUG).
+pub fn glog(msg: &str) {
+    let line = format!("{} gateway: {msg}\n", crate::app::util::hhmm());
+    let p = crate::os::state::state_dir().join("debug.log");
+    let _ = std::fs::create_dir_all(crate::os::state::state_dir());
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&p)
+    {
+        let _ = f.write_all(line.as_bytes());
+    }
+    if std::env::var_os("GWDEBUG").is_some() {
+        eprint!("{line}");
+    }
+}
+
+/// One-shot connectivity probe for --check: connect and immediately drop.
+pub fn probe() -> Result<(), String> {
+    Ws::connect().map(|_| ()).map_err(|e| e)
+}
+
 pub fn run(
     token: &str,
     sess: &mut Session,
@@ -220,9 +250,14 @@ pub fn run(
     cursor: &mut String,
     own: &std::sync::Arc<std::sync::Mutex<String>>,
 ) -> End {
-    let Some(ws) = Ws::connect() else {
-        return End::Retry;
+    let ws = match Ws::connect() {
+        Ok(w) => w,
+        Err(e) => {
+            glog(&format!("connect: {e}"));
+            return End::Retry;
+        }
     };
+    glog("connect: ok");
 
     let interval = Arc::new(AtomicU64::new(0));
     let acked = Arc::new(AtomicU64::new(0));

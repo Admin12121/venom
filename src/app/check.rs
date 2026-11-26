@@ -53,6 +53,10 @@ pub fn run() -> i32 {
                 None => line(&mut out, false, "guild check: no connection"),
             }
         }
+        match net::gateway::probe() {
+            Ok(()) => line(&mut out, true, "wss gateway handshake"),
+            Err(e) => line(&mut out, false, &format!("wss gateway handshake: {e}")),
+        }
         if chan_ok {
             match client.call("GET", &format!("/channels/{channel}"), None, 65536) {
                 Some(r) if r.status == 200 => {

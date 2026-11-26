@@ -812,6 +812,7 @@ fn net_loop(
                 net::gateway::End::Quiesce => failures = 0,
                 net::gateway::End::Retry => {
                     failures += 1;
+                    net::gateway::glog(&format!("end retry ({failures})"));
                     let backoff = [2u64, 5, 15, 30][(failures as usize - 1).min(3)];
                     std::thread::sleep(Duration::from_secs(backoff));
                     if failures >= 3 {
@@ -820,6 +821,7 @@ fn net_loop(
                     }
                 }
                 net::gateway::End::Fatal(code) => {
+                    net::gateway::glog(&format!("end fatal close {code}"));
                     st.lock().unwrap().set("auth", &code.to_string());
                     st.lock().unwrap().flush();
                     let wait = jitter(300_000);
