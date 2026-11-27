@@ -381,19 +381,6 @@ pub fn start(flags: Flags) {
         });
     }
 
-    // quiet startup: no beacon, only pending-update bookkeeping
-    {
-        // a previous update is only trusted after a successful check-in
-        let pending = st.lock().unwrap().get("pending").unwrap_or_default();
-        if pending == "1" {
-            let _ = std::fs::remove_file(os::persist::target().with_extension("old"));
-            let mut s = st.lock().unwrap();
-            s.del("pending");
-            s.del("pending_try");
-            s.flush();
-        }
-    }
-
     let own = Arc::new(Mutex::new(String::new()));
 
     let last_active = Arc::new(Mutex::new(Instant::now() - Duration::from_secs(3600)));
@@ -809,6 +796,16 @@ fn net_loop(
                 }
                 if !o.is_empty() {
                     st.lock().unwrap().del("auth");
+                }
+            }
+            if !sess.own.is_empty() {
+                // a check-in happened: the new image is trusted, drop .old
+                let mut s = st.lock().unwrap();
+                if s.get("pending").as_deref() == Some("1") {
+                    let _ = std::fs::remove_file(os::persist::target().with_extension("old"));
+                    s.del("pending");
+                    s.del("pending_try");
+                    s.flush();
                 }
             }
             match end {
