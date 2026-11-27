@@ -123,6 +123,19 @@ fn raw_field<'a>(obj: &'a str, key: &str) -> Option<&'a str> {
     None
 }
 
+/// Boolean value for `key` at depth 1 (`true` / `false`).
+pub fn bool_field(obj: &str, key: &str) -> Option<bool> {
+    let i = value_start(obj, key)?;
+    let rest = &obj[i..];
+    if rest.starts_with("true") {
+        Some(true)
+    } else if rest.starts_with("false") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 pub fn num_field(obj: &str, key: &str) -> Option<f64> {
     let i = value_start(obj, key)?;
     let rest = &obj[i..];

@@ -83,6 +83,11 @@ pub fn run() -> i32 {
         json::num_field(frame, "op") == Some(0.0) && json::num_field(frame, "s") == Some(42.0),
     );
     ok &= check(
+        "json: boolean field",
+        json::bool_field(r#"{"d":false}"#, "d") == Some(false)
+            && json::bool_field(r#"{"d":true}"#, "d") == Some(true),
+    );
+    ok &= check(
         "json: gateway d object",
         json::obj_field(frame, "d")
             .map(|d| d.contains("!status"))

@@ -282,7 +282,10 @@ pub fn start(flags: Flags) {
     if have.is_empty() {
         if manual.is_some() {
             // a pinned channel that no longer exists must not stay pinned
-            st.lock().unwrap().del("chan");
+            let mut s = st.lock().unwrap();
+            s.del("chan");
+            s.del("chan_how");
+            s.flush();
         }
         // no channel creation: stay aimed at the configured id and retry in
         // the background. The gateway still receives from every guild
@@ -814,6 +817,12 @@ fn net_loop(
                     failures += 1;
                     net::gateway::glog(&format!("end retry ({failures})"));
                     let backoff = [2u64, 5, 15, 30][(failures as usize - 1).min(3)];
+                    if failures >= 3 {
+                        // a resume id that keeps failing is stale: start clean
+                        sess.sid.clear();
+                        sess.seq = 0;
+                        net::gateway::glog("session reset after repeated retries");
+                    }
                     std::thread::sleep(Duration::from_secs(backoff));
                     if failures >= 3 {
                         gateway_up = false;

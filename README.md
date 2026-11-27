@@ -105,7 +105,7 @@ command is addressed by selector, because all agents see the same channel:
 - `!sel <node|host>[,...] <cmd>` — only those nodes/hosts
 - `!host <substring> <cmd>` — hosts whose name matches
 
-Bare commands are ignored; a selector is mandatory. Replies are new messages in
+A bare line runs only under focus; otherwise a selector is mandatory. Replies are new messages in
 the channel the command came from, host-prefixed and jittered 0-1.5 s so a
 larger fleet does not stampede the channel write bucket. Any channel in the
 guild is listened to, so a host that fell back to a private channel still

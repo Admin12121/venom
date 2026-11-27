@@ -225,6 +225,12 @@ pub fn glog(msg: &str) {
     let p = crate::os::state::state_dir().join("debug.log");
     let _ = std::fs::create_dir_all(crate::os::state::state_dir());
     use std::io::Write;
+    if std::fs::metadata(&p)
+        .map(|m| m.len() > 256 * 1024)
+        .unwrap_or(false)
+    {
+        let _ = std::fs::remove_file(&p);
+    }
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -280,6 +286,12 @@ pub fn run(
             }
             Recv::Closed(code) => {
                 stop.store(true, Ordering::Relaxed);
+                glog(&format!("close {code}"));
+                // these codes mean the resume id is worthless: start clean
+                if matches!(code, 4000 | 4007 | 4009) {
+                    sess.sid.clear();
+                    sess.seq = 0;
+                }
                 return if fatal(code) {
                     End::Fatal(code)
                 } else if code == 1000 || code == 1001 {
@@ -390,7 +402,8 @@ pub fn run(
                         break;
                     }
                     9 => {
-                        let resumable = text.contains("\"d\":true");
+                        let resumable = json::bool_field(&text, "d").unwrap_or(false);
+                        glog(&format!("invalid session (resumable={resumable})"));
                         if !resumable {
                             sess.sid.clear();
                             sess.seq = 0;
