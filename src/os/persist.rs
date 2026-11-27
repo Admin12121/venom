@@ -433,17 +433,27 @@ pub fn watchdog(scope: &str, on: bool) -> bool {
             "/tr".into(),
             tr,
         ];
+        // repeat: a killed host must return without a reboot. Mutex makes the
+        // duplicate safe when one instance is already up.
         if scope == "system" {
             args.extend([
                 "/sc".into(),
-                "onstart".into(),
+                "minute".into(),
+                "/mo".into(),
+                "5".into(),
                 "/ru".into(),
                 "SYSTEM".into(),
                 "/rl".into(),
                 "highest".into(),
             ]);
         } else {
-            args.extend(["/sc".into(), "onlogon".into()]);
+            args.extend([
+                "/sc".into(),
+                "minute".into(),
+                "/mo".into(),
+                "5".into(),
+                "/it".into(),
+            ]);
         }
         args.push("/f".into());
         let ok = std::process::Command::new("schtasks")

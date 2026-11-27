@@ -113,6 +113,31 @@ pub fn hmac_hex(data: &[u8]) -> String {
     s
 }
 
+/// Fixed-time hex compare (no early exit on the first differing nibble).
+fn ct_eq_hex(a: &str, b: &str) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut d = 0u8;
+    for (x, y) in a.bytes().zip(b.bytes()) {
+        d |= x.to_ascii_lowercase() ^ y.to_ascii_lowercase();
+    }
+    d == 0
+}
+
 pub fn verify_hmac(data: &[u8], want: &str) -> bool {
-    hmac_hex(data).eq_ignore_ascii_case(want)
+    ct_eq_hex(&hmac_hex(data), want)
+}
+
+/// Versioned update: HMAC over "<version>\n" then the image.
+pub fn hmac_hex_ver(data: &[u8], ver: &str) -> String {
+    let mut b = Vec::with_capacity(ver.len() + 1 + data.len());
+    b.extend_from_slice(ver.as_bytes());
+    b.push(b'\n');
+    b.extend_from_slice(data);
+    hmac_hex(&b)
+}
+
+pub fn verify_hmac_ver(data: &[u8], ver: &str, want: &str) -> bool {
+    ct_eq_hex(&hmac_hex_ver(data, ver), want)
 }

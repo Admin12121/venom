@@ -126,21 +126,45 @@ pub fn run() -> i32 {
 
     // encoder validity on a 4x4 RGBA image, checked structurally and by a
     // real decoder in CI if present
-    let px: Vec<u8> = vec![200u8; (4 * 4 + 1) * 4];
-    match cmd::png::encode_png_rgba(&px, 4, 4) {
+    let hv = cmd::hmac_hex_ver(b"img", "1.2.3");
+    ok &= check(
+        "hmac: versioned digest verifies and binds the version",
+        cmd::verify_hmac_ver(b"img", "1.2.3", &hv)
+            && !cmd::verify_hmac_ver(b"img", "1.2.4", &hv)
+            && hv != cmd::hmac_hex(b"img"),
+    );
+    let (pw, ph) = (128usize, 96usize);
+    let mut px = Vec::with_capacity(pw * ph * 4);
+    for y in 0..ph {
+        for x in 0..pw {
+            let (r, g, b) = if x < 64 {
+                ((x * 2) as u8, (y * 2) as u8, 128u8)
+            } else {
+                (128, 128, 128)
+            };
+            px.extend_from_slice(&[r, g, b, 255]);
+        }
+    }
+    match cmd::png::encode_png_rgba(&px, pw as u32, ph as u32) {
         Some(p) => {
             let sig = p.starts_with(&[0x89, b'P', b'N', b'G']);
             let end = p.windows(4).any(|w| w == b"IEND");
             ok &= check(
-                &format!("png: encoder emits a complete PNG ({} B)", p.len()),
-                sig && end && p.len() > 8,
+                &format!(
+                    "png: encoder emits a compressed PNG ({} B of {} raw)",
+                    p.len(),
+                    px.len()
+                ),
+                sig && end && p.len() < px.len() / 2,
             );
             let _ = std::fs::write(os::state::state_dir().join("pngtest.png"), &p);
         }
-        None => ok &= check("png: encoder emits a complete PNG", false),
+        None => ok &= check("png: encoder emits a compressed PNG", false),
     }
 
-    match cmd::png::capture_screen_png() {
+    match cmd::png::capture_screen_rgba()
+        .map(|(px, w, h)| cmd::png::encode_png_rgba(&px, w, h).unwrap_or_default())
+    {
         Some(p) => {
             ok &= check(
                 &format!("screen png ({} B)", p.len()),

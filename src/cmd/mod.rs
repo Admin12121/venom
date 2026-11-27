@@ -7,8 +7,8 @@ pub mod process;
 pub mod shell;
 
 pub use builtin::user_name;
-pub use crypto::{hmac_hex, sha256_hex, verify_hmac};
-pub use png::{capture_screen_png, screenshot_file};
+pub use crypto::{hmac_hex, hmac_hex_ver, sha256_hex, verify_hmac, verify_hmac_ver};
+pub use png::{capture_screen_rgba, screenshot_file};
 pub use process::{kill_running, run_process, run_process_io};
 pub use shell::{parse_cmdline, run_cmd, run_shell};
 
@@ -85,7 +85,7 @@ pub fn run(line: &str) -> Out {
     let parts = shell::parse_cmdline(line);
     match parts.first().map(|s| s.as_str()) {
         None => Out::default(),
-        Some("screenshot") => png::screenshot_file(),
+        Some("screenshot") => png::screenshot_file(false),
         Some(c) => match builtin::builtin(c, &parts[1..]) {
             Some(o) => o,
             None => process::run_line(line),

@@ -927,7 +927,21 @@ fn worker_loop(ctx: Ctx, rx: Receiver<json::Msg>) {
             format!("{head}\n{text}")
         };
         for (name, bytes) in out.files {
-            let _ = ctx.client.send_file(&chan, &name, &bytes, &caption);
+            let len = bytes.len();
+            if ctx
+                .client
+                .send_file(&chan, &name, &bytes, &caption)
+                .is_none()
+            {
+                // never fail silently: an oversized or rejected upload is visible
+                let _ = ctx.client.send_reply(
+                    &chan,
+                    &m.id,
+                    &format!(
+                        "**{node}@{host}**\n> err: upload failed ({len} B)\n-# try `!screenshot` without full, or `!get` a smaller file"
+                    ),
+                );
+            }
             std::thread::sleep(Duration::from_millis(400));
         }
         // files with no text went out as attachments already

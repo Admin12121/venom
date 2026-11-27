@@ -161,15 +161,16 @@ else the own shell (`| ; && > %VAR%`). Default output is the last 30 lines and
 `out.txt` above 9 KB. `!shell`, `!cmd`, `!psh`, `!psh2`, `!exec` still work.
 
 **Files:** `!get <path>` (8 MiB), `!put <path>` with an attachment (8 MiB),
-`!screenshot`.
+`!screenshot [full]` (capped at 1600 px wide, `full` keeps native).
 
 **Control:** `!kill`, `!sleep <s>` (max 7 days), `!wake`, `!exit`.
 
 **Configure** (single target, restarts where noted): `!set token [<t>|clear]`,
 `!set chan <id>`, `!set guild <id>`, `!set allow <id|all|clear>` / `-<id>`,
-`!set watchdog [on|system|off]`, `!evasion`.
+`!set watchdog [on|system|off]` (repeats every 5 min, so a killed host returns), `!evasion`.
 
-**Maintain:** `!update <https url|attachment> <hmac>`, `!rollback`, `!clean`,
+**Maintain:** (`--hmac <file> [version]` computes the digest, writing `<file>.hmac`)
+ `!update <https url|attachment> <hmac> [version]` (version is HMACed in and must be newer), `!rollback`, `!clean`,
 `!inject <pid> <dll>`, `!mods <pid>`, `!uninstall`.
 
 **Help:** `!help` and `!help target|observe|run|files|control|config|maintain`.

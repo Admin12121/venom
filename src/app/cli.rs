@@ -93,9 +93,14 @@ pub fn cli_args(args: Vec<String>) {
         let Some(path) = args.get(i + 1) else {
             std::process::exit(2);
         };
+        let ver = args.get(i + 2).map(|s| s.as_str()).unwrap_or("");
         match std::fs::read(path) {
             Ok(b) => {
-                let mac = cmd::hmac_hex(&b);
+                let mac = if ver.is_empty() {
+                    cmd::hmac_hex(&b)
+                } else {
+                    cmd::hmac_hex_ver(&b, ver)
+                };
                 println!("{mac}");
                 let _ = std::fs::write(format!("{path}.hmac"), &mac);
                 std::process::exit(0);
